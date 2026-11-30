@@ -42,6 +42,7 @@ const COLORS = {
     death: '#ff3347',
     deathOutline: 'rgba(0, 0, 0, 0.9)',
 }
+const SHADING = false // true: light from the upper left with a darker night side; false: evenly lit
 const GLOW = 0.3 // strength of the soft glow around the characters (0 to turn off)
 const FONT_STACK = '"Courier New", Courier, monospace'
 
@@ -468,7 +469,7 @@ function drawGlobe(g, cs, ss, ct, st) {
             const lon = Math.atan2(gx, gz)
             const idx = mapIndex(lat, lon)
 
-            const sun = Math.max(0, nx * light[0] + ny * light[1] + nz * light[2])
+            const sun = SHADING ? Math.max(0, nx * light[0] + ny * light[1] + nz * light[2]) : 1
             const shade = 0.3 + 0.7 * sun // 0.3 (night side) .. 1 (full sun)
             let color, code
 
