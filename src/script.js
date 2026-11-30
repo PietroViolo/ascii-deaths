@@ -21,15 +21,30 @@ const CONFIG = {
 // U+2620 skull and crossbones; U+FE0E asks for the plain text glyph (not a colour emoji) so it can be drawn red
 const SYMBOL = '☠︎'
 
-const LAND_RAMP = '=*#%@'     // light -> dark
-const OCEAN_RAMP = '..::'     // light -> dark
+/**
+ * Terrain classes, each with its own colour. On black, brighter ground gets denser
+ * characters: RAMP runs from dim to bright, and `base` sets where each class sits on it.
+ */
+const TERRAIN = [
+    { name: 'deep water', color: [42, 99, 212], base: 0.3 },
+    { name: 'shallow water', color: [63, 166, 242], base: 0.4 },
+    { name: 'forest', color: [47, 179, 92], base: 0.55 },
+    { name: 'grassland', color: [166, 214, 74], base: 0.62 },
+    { name: 'dry land', color: [217, 165, 91], base: 0.68 },
+    { name: 'desert', color: [244, 220, 134], base: 0.82 },
+    { name: 'ice and snow', color: [242, 246, 255], base: 0.95 },
+]
+const RAMP = 'tvcxoB8%#WM@'
+const SHADES = [0.32, 0.52, 0.76, 1] // sunlight levels, night side -> full sun
+const PALETTE = TERRAIN.flatMap((t) =>
+    SHADES.map((k) => `rgb(${t.color.map((v) => Math.round(v * k)).join(',')})`))
 const COLORS = {
-    background: '#ffffff',
-    land: '#151515',
-    ocean: '#9fb0c4',
-    rim: '#c9d0d9',
-    death: '#e0001b',
+    background: '#000000',
+    rim: '#1d3f70',
+    death: '#ff3347',
+    deathOutline: 'rgba(0, 0, 0, 0.9)',
 }
+const GLOW = 0.55 // strength of the soft glow around the characters (0 to turn off)
 const FONT_STACK = '"Courier New", Courier, monospace'
 
 /**
@@ -80,6 +95,7 @@ function resize() {
     view.cx = view.width / 2
     view.cy = view.height / 2 + view.cellH
     buildSkullSprite()
+    sizeLayers()
 }
 window.addEventListener('resize', resize)
 
@@ -174,12 +190,13 @@ document.querySelector('[data-zoom="out"]').addEventListener('click', () => { fl
 
 /**
  * Map data, sampled at high resolution so zooming in stays sharp
- * - countries-50m.json (Natural Earth via world-atlas) -> land / ocean mask
- * - day.jpg brightness -> terrain detail on land (deserts lighter, forests darker)
+ * - countries-50m.json (Natural Earth via world-atlas) -> crisp land / ocean outline
+ * - day.jpg colours -> terrain class (water, forest, grassland, dry land, desert, ice)
+ *   and brightness for a little texture inside each class
  */
 const MAP_W = 4096
 const MAP_H = 2048
-let landMask = null
+let terrainClass = null
 let terrain = null
 
 function loadImage(src) {
@@ -196,8 +213,6 @@ const mapReady = Promise.all([
     loadImage('./earth/day.jpg'),
 ]).then(([topology, dayImg]) => {
     const { ids } = rasterizeCountries(topology, MAP_W, MAP_H)
-    landMask = new Uint8Array(MAP_W * MAP_H)
-    for (let i = 0; i < ids.length; i++) landMask[i] = ids[i] ? 1 : 0
 
     const c = document.createElement('canvas')
     c.width = MAP_W
@@ -206,10 +221,26 @@ const mapReady = Promise.all([
     cctx.drawImage(dayImg, 0, 0, MAP_W, MAP_H)
     const day = cctx.getImageData(0, 0, MAP_W, MAP_H).data
     terrain = new Uint8Array(MAP_W * MAP_H)
+    terrainClass = new Uint8Array(MAP_W * MAP_H)
     for (let i = 0; i < MAP_W * MAP_H; i++) {
-        terrain[i] = 0.299 * day[i * 4] + 0.587 * day[i * 4 + 1] + 0.114 * day[i * 4 + 2]
+        const r = day[i * 4], g = day[i * 4 + 1], b = day[i * 4 + 2]
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255
+        terrain[i] = lum * 255
+        terrainClass[i] = classify(ids[i] !== 0, r, g, b, lum)
     }
 })
+
+// Rules tuned on the Blue Marble texture in static/earth/day.jpg
+function classify(isLand, r, g, b, lum) {
+    const water = b > 80 ? 1 : 0 // shallow seas are lighter blue in the texture
+    if (!isLand) return water
+    if (lum < 0.035 || (b > r * 1.6 && b > g * 1.25)) return water // lakes inside countries
+    if (lum > 0.58 && Math.max(r, g, b) - Math.min(r, g, b) < 45) return 6 // ice and snow
+    if (r >= 150 && r > b * 1.45 && lum > 0.5) return 5 // desert sand
+    if (r > g * 1.08 && lum > 0.22) return 4 // dry land: steppe, savanna, rock
+    if (g > r * 1.2 && lum < 0.25) return 2 // forest
+    return 3 // grassland and farmland
+}
 
 function mapIndex(lat, lon) {
     let x = Math.floor(((lon + Math.PI) / (2 * Math.PI)) * MAP_W) % MAP_W
@@ -371,10 +402,20 @@ for (const r of REGIONS) {
 }
 
 /**
- * Globe rendering: one character per cell, dark dense characters for land,
- * light dots for ocean, shaded by a light from the upper left.
+ * Globe rendering: one character per cell, coloured by terrain and sunlight.
+ * Characters are batched into one string per colour per row (spaces elsewhere),
+ * so a row costs one fillText per colour it contains.
  */
-function drawGlobe(cs, ss, ct, st) {
+let rowColor = new Uint8Array(0)
+let rowChar = new Uint16Array(0)
+let rowBuf = new Uint16Array(0)
+const SPACE = 32
+const DOT = '.'.charCodeAt(0)
+const RAMP_CODES = [...RAMP].map((ch) => ch.charCodeAt(0))
+const RIM_COLOR = 255
+const colorUsed = new Uint8Array(PALETTE.length)
+
+function drawGlobe(g, cs, ss, ct, st) {
     const { cellW, cellH, cx, cy } = view
     const R = view.radius
     const margin = 1.06
@@ -384,27 +425,38 @@ function drawGlobe(cs, ss, ct, st) {
     const r0 = Math.max(0, Math.floor((cy - R * margin) / cellH))
     const r1 = Math.min(view.rows - 1, Math.ceil((cy + R * margin) / cellH))
     if (c1 < c0 || r1 < r0) return
+    const w = c1 - c0 + 1
+    if (rowColor.length < w) {
+        rowColor = new Uint8Array(w)
+        rowChar = new Uint16Array(w)
+        rowBuf = new Uint16Array(w)
+    }
 
-    ctx.textBaseline = 'top'
-    ctx.font = `${view.fontSize}px ${FONT_STACK}`
-    const rimOuter = 1.045 * 1.045
+    g.textBaseline = 'top'
+    g.font = `bold ${view.fontSize}px ${FONT_STACK}`
+    const rimOuter = 1.05 * 1.05
     const x = c0 * cellW
+    const nRamp = RAMP_CODES.length
 
     for (let r = r0; r <= r1; r++) {
-        let land = ''
-        let ocean = ''
-        let rim = ''
+        colorUsed.fill(0)
+        let rimUsed = false
         const ny = -((r + 0.5) * cellH - cy) / R
         for (let c = c0; c <= c1; c++) {
+            const k = c - c0
             const nx = ((c + 0.5) * cellW - cx) / R
             const d2 = nx * nx + ny * ny
             if (d2 > 1) {
-                land += ' '
-                ocean += ' '
-                rim += d2 < rimOuter && ((r + c) & 1) === 0 ? '.' : ' '
+                if (d2 < rimOuter && ((r + c) & 1) === 0) {
+                    rowColor[k] = RIM_COLOR
+                    rowChar[k] = DOT
+                    rimUsed = true
+                } else {
+                    rowChar[k] = SPACE
+                    rowColor[k] = RIM_COLOR
+                }
                 continue
             }
-            rim += ' '
             const nz = Math.sqrt(1 - d2)
 
             // view -> globe (inverse tilt, then inverse spin)
@@ -417,93 +469,183 @@ function drawGlobe(cs, ss, ct, st) {
             const lon = Math.atan2(gx, gz)
             const idx = mapIndex(lat, lon)
 
-            const lum = Math.max(0, nx * light[0] + ny * light[1] + nz * light[2])
-            const shade = 0.3 + 0.7 * lum // 0.3 (shadow) .. 1 (lit)
+            const sun = Math.max(0, nx * light[0] + ny * light[1] + nz * light[2])
+            const level = sun < 0.12 ? 0 : sun < 0.38 ? 1 : sun < 0.68 ? 2 : 3
+            const cls = terrainClass[idx]
+            const color = cls * SHADES.length + level
 
-            if (landMask[idx]) {
-                const dark = 0.7 * (1 - shade) + 0.3 * (1 - terrain[idx] / 255)
-                land += LAND_RAMP[Math.min(LAND_RAMP.length - 1, Math.floor(dark * LAND_RAMP.length * 1.25))]
-                ocean += ' '
-            } else {
-                const dark = 1 - shade
-                ocean += OCEAN_RAMP[Math.min(OCEAN_RAMP.length - 1, Math.floor(dark * OCEAN_RAMP.length * 1.2))]
-                land += ' '
-            }
+            let bright = TERRAIN[cls].base * (0.55 + 0.45 * sun) + (terrain[idx] / 255 - 0.4) * 0.12
+            let ch = Math.floor(bright * nRamp)
+            ch = ch < 0 ? 0 : ch >= nRamp ? nRamp - 1 : ch
+
+            rowColor[k] = color
+            rowChar[k] = RAMP_CODES[ch]
+            colorUsed[color] = 1
         }
+
         const y = r * cellH
-        ctx.fillStyle = COLORS.rim
-        ctx.fillText(rim, x, y)
-        ctx.fillStyle = COLORS.ocean
-        ctx.fillText(ocean, x, y)
-        ctx.fillStyle = COLORS.land
-        ctx.fillText(land, x, y)
+        for (let color = 0; color < PALETTE.length; color++) {
+            if (colorUsed[color]) drawRowColor(g, color, PALETTE[color], w, x, y)
+        }
+        if (rimUsed) drawRowColor(g, RIM_COLOR, COLORS.rim, w, x, y)
     }
 }
 
+function drawRowColor(g, color, style, w, x, y) {
+    for (let k = 0; k < w; k++) rowBuf[k] = rowColor[k] === color ? rowChar[k] : SPACE
+    g.fillStyle = style
+    g.fillText(String.fromCharCode.apply(null, rowBuf.subarray(0, w)), x, y)
+}
+
 /**
- * Skulls: pre-rendered once (white backing + red glyph) and stamped with drawImage,
+ * The globe is drawn into its own canvas (with its glow) and only redrawn when it has
+ * moved by a fraction of a character; in between, that picture is reused. On a
+ * character grid nothing visibly changes in between, and a still globe (a chosen
+ * continent) then costs almost nothing per frame.
+ *
+ * Glow: shrink the globe into a small canvas and add it back on top, enlarged.
+ * The enlargement blurs it, which gives the soft halo around the characters.
+ */
+const layer = { canvas: document.createElement('canvas'), ctx: null, key: null }
+layer.ctx = layer.canvas.getContext('2d')
+const glow = { canvas: document.createElement('canvas'), ctx: null }
+glow.ctx = glow.canvas.getContext('2d')
+const REDRAW_FRACTION = 0.3 // redraw once any part of the map moved this much of a character
+
+function sizeLayers() {
+    layer.canvas.width = canvas.width
+    layer.canvas.height = canvas.height
+    layer.ctx.setTransform(view.pixelRatio, 0, 0, view.pixelRatio, 0, 0)
+    layer.key = null
+    glow.canvas.width = Math.max(1, Math.ceil(view.width / 4))
+    glow.canvas.height = Math.max(1, Math.ceil(view.height / 4))
+}
+
+function globeMoved() {
+    const k = layer.key
+    if (!k) return true
+    const R = view.radius
+    const step = REDRAW_FRACTION * Math.min(view.cellW, view.cellH)
+    let dSpin = Math.abs(globe.spin - k.spin) % (2 * Math.PI)
+    if (dSpin > Math.PI) dSpin = 2 * Math.PI - dSpin
+    return dSpin * R > step
+        || Math.abs(globe.tilt - k.tilt) * R > step
+        || Math.abs(R - k.radius) > step
+}
+
+function renderGlobeLayer(cs, ss, ct, st) {
+    const g = layer.ctx
+    g.save()
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.clearRect(0, 0, layer.canvas.width, layer.canvas.height)
+    g.restore()
+    drawGlobe(g, cs, ss, ct, st)
+
+    if (GLOW > 0) {
+        const h = glow.ctx
+        h.globalCompositeOperation = 'copy'
+        if ('filter' in h) h.filter = 'blur(1.5px)'
+        h.drawImage(layer.canvas, 0, 0, glow.canvas.width, glow.canvas.height)
+        g.save()
+        g.globalCompositeOperation = 'lighter'
+        g.globalAlpha = GLOW
+        g.imageSmoothingEnabled = true
+        g.drawImage(glow.canvas, 0, 0, view.width, view.height)
+        g.restore()
+    }
+    layer.key = { spin: globe.spin, tilt: globe.tilt, radius: view.radius }
+}
+
+/**
+ * Skulls: pre-rendered once (bright red glyph with a soft dark halo) and stamped with drawImage,
  * which stays fast with thousands on screen.
  */
 let skull = null
 
 function buildSkullSprite() {
-    const size = Math.round(Math.max(view.width < 600 ? 9 : 11, view.fontSize * 1.7))
+    const size = Math.round(Math.max(view.width < 600 ? 10 : 12, view.fontSize * 1.8))
     const pr = view.pixelRatio
     const c = document.createElement('canvas')
     const cctx = c.getContext('2d')
-    cctx.font = `${size}px ${FONT_STACK}`
-    const w = Math.ceil(cctx.measureText(SYMBOL).width) + 2
-    const h = size + 2
+    cctx.font = `bold ${size}px ${FONT_STACK}`
+    const w = Math.ceil(cctx.measureText(SYMBOL).width) + 4
+    const h = size + 4
     c.width = Math.ceil(w * pr)
     c.height = Math.ceil(h * pr)
     cctx.scale(pr, pr)
-    cctx.fillStyle = 'rgba(255, 255, 255, 0.9)'
-    cctx.fillRect(0, 0, w, h)
-    cctx.font = `${size}px ${FONT_STACK}`
+    cctx.font = `bold ${size}px ${FONT_STACK}`
     cctx.textAlign = 'center'
     cctx.textBaseline = 'middle'
+    // a dark halo behind the glyph keeps it readable on bright ground:
+    // two shadowed passes build up the halo, then a crisp red glyph on top
     cctx.fillStyle = COLORS.death
+    cctx.shadowColor = COLORS.deathOutline
+    cctx.shadowBlur = 4
+    cctx.fillText(SYMBOL, w / 2, h / 2 + 0.5)
+    cctx.fillText(SYMBOL, w / 2, h / 2 + 0.5)
+    cctx.shadowBlur = 0
+    cctx.shadowColor = 'transparent'
     cctx.fillText(SYMBOL, w / 2, h / 2 + 0.5)
     skull = { canvas: c, w, h }
 }
+
+// positions computed once per frame, then used for the dots and the skulls
+let skPx = new Float32Array(0)
+let skPy = new Float32Array(0)
+let skAlpha = new Float32Array(0)
+let skLift = new Float32Array(0)
 
 function drawSkulls(t, cs, ss, ct, st) {
     const R = view.radius
     const { canvas: img, w, h } = skull
     const rise = CONFIG.skullRise * view.cellH
     const dot = Math.max(2, view.fontSize * 0.3)
+    const n = nextEvent - firstVisible
+    if (skPx.length < n) {
+        const size = Math.max(n, skPx.length * 2, 1024)
+        skPx = new Float32Array(size)
+        skPy = new Float32Array(size)
+        skAlpha = new Float32Array(size)
+        skLift = new Float32Array(size)
+    }
 
-    // origin dots first, so skulls drawn afterwards sit on top
-    for (let pass = 0; pass < 2; pass++) {
-        if (pass === 0) ctx.fillStyle = COLORS.death
-        for (let i = firstVisible; i < nextEvent; i++) {
-            const gx = evX[i], gy = evY[i], gz = evZ[i]
-            const x1 = gx * cs + gz * ss
-            const z1 = -gx * ss + gz * cs
-            const vy = gy * ct - z1 * st
-            const vz = gy * st + z1 * ct
-            if (vz < 0) continue // behind the globe
+    let m = 0
+    for (let i = firstVisible; i < nextEvent; i++) {
+        const gx = evX[i], gy = evY[i], gz = evZ[i]
+        const x1 = gx * cs + gz * ss
+        const z1 = -gx * ss + gz * cs
+        const vz = gy * st + z1 * ct
+        if (vz < 0) continue // behind the globe
+        const vy = gy * ct - z1 * st
 
-            const px = view.cx + x1 * R
-            const py = view.cy - vy * R
-            if (px < -w || px > view.width + w || py < -h || py > view.height + rise + h) continue
+        const px = view.cx + x1 * R
+        const py = view.cy - vy * R
+        if (px < -w || px > view.width + w || py < -h || py > view.height + rise + h) continue
 
-            const age = t - evTime[i]
-            const p = age / CONFIG.skullLife
-            const limbFade = Math.min(1, vz / 0.2)
-            const fadeIn = Math.min(1, age / 0.12)
-            const fadeOut = p > 0.55 ? 1 - (p - 0.55) / 0.45 : 1
-            const alpha = limbFade * fadeIn * fadeOut
-            if (alpha <= 0.02) continue
-            ctx.globalAlpha = alpha
+        const age = t - evTime[i]
+        const p = age / CONFIG.skullLife
+        const limbFade = vz < 0.2 ? vz / 0.2 : 1
+        const fadeIn = age < 0.12 ? age / 0.12 : 1
+        const fadeOut = p > 0.55 ? 1 - (p - 0.55) / 0.45 : 1
+        const alpha = limbFade * fadeIn * fadeOut
+        if (alpha <= 0.02) continue
 
-            if (pass === 0) {
-                ctx.fillRect(px - dot / 2, py - dot / 2, dot, dot)
-            } else {
-                const lift = (1 - (1 - p) * (1 - p)) * rise
-                ctx.drawImage(img, px - w / 2, py - lift - h / 2, w, h)
-            }
-        }
+        skPx[m] = px
+        skPy[m] = py
+        skAlpha[m] = alpha
+        skLift[m] = (1 - (1 - p) * (1 - p)) * rise
+        m++
+    }
+
+    // origin dots first, so the skulls drawn afterwards sit on top
+    ctx.fillStyle = COLORS.death
+    for (let k = 0; k < m; k++) {
+        ctx.globalAlpha = skAlpha[k]
+        ctx.fillRect(skPx[k] - dot / 2, skPy[k] - dot / 2, dot, dot)
+    }
+    for (let k = 0; k < m; k++) {
+        ctx.globalAlpha = skAlpha[k]
+        ctx.drawImage(img, skPx[k] - w / 2, skPy[k] - skLift[k] - h / 2, w, h)
     }
     ctx.globalAlpha = 1
 }
@@ -538,10 +680,11 @@ function tick(now) {
     ctx.fillStyle = COLORS.background
     ctx.fillRect(0, 0, view.width, view.height)
 
-    if (landMask) {
+    if (terrainClass) {
         const cs = Math.cos(globe.spin), ss = Math.sin(globe.spin)
         const ct = Math.cos(globe.tilt), st = Math.sin(globe.tilt)
-        drawGlobe(cs, ss, ct, st)
+        if (globeMoved()) renderGlobeLayer(cs, ss, ct, st)
+        ctx.drawImage(layer.canvas, 0, 0, view.width, view.height)
         if (running) drawSkulls(t, cs, ss, ct, st)
     }
 
