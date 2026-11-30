@@ -14,6 +14,7 @@ const CONFIG = {
     startTilt: 0.35,       // radians; positive shows more of the northern hemisphere
     skullLife: 1.1,        // seconds a skull stays visible
     skullRise: 1.6,        // how many text rows a skull floats upward
+    skullMaxScale: 5,      // skulls grow with the zoom (same size relative to the map), up to this many times
     cellsAcross: 125,      // detail: roughly how many character rows fit in the shorter screen side
     maxZoom: 12,
 }
@@ -613,13 +614,18 @@ function renderGlobeLayer(cs, ss, ct, st) {
  */
 let skull = null
 
-function buildSkullSprite() {
-    const size = Math.round(Math.max(view.width < 600 ? 10 : 12, view.fontSize * 1.8))
+function skullScale() {
+    return Math.min(CONFIG.skullMaxScale, globe.zoom)
+}
+
+function buildSkullSprite(scale = skullScale()) {
+    const base = Math.max(view.width < 600 ? 10 : 12, view.fontSize * 1.8)
+    const size = Math.round(base * scale)
     const pr = view.pixelRatio
     const c = document.createElement('canvas')
     const cctx = c.getContext('2d')
     cctx.font = `bold ${size}px ${FONT_STACK}`
-    const pad = 4 // room for the halo
+    const pad = Math.ceil(4 * scale) // room for the halo
     const w = Math.ceil(cctx.measureText(SYMBOL).width) + 2 * pad
     const h = size + 2 * pad
     c.width = Math.ceil(w * pr)
@@ -636,7 +642,7 @@ function buildSkullSprite() {
     cctx.shadowBlur = 0
     cctx.shadowColor = 'transparent'
     cctx.fillText(SYMBOL, w / 2, h / 2 + 0.5)
-    skull = { canvas: c, w, h }
+    skull = { canvas: c, w, h, scale }
 }
 
 // positions computed once per frame, then used for the dots and the skulls
@@ -648,8 +654,9 @@ let skLift = new Float32Array(0)
 function drawSkulls(t, cs, ss, ct, st) {
     const R = view.radius
     const { canvas: img, w, h } = skull
-    const rise = CONFIG.skullRise * view.cellH
-    const dot = Math.max(2, view.fontSize * 0.3)
+    // the float distance and the origin dot grow with the skulls
+    const rise = CONFIG.skullRise * view.cellH * skull.scale
+    const dot = Math.max(2, view.fontSize * 0.3 * Math.sqrt(skull.scale))
     const n = nextEvent - firstVisible
     if (skPx.length < n) {
         const size = Math.max(n, skPx.length * 2, 1024)
@@ -735,6 +742,8 @@ function tick(now) {
         const ct = Math.cos(globe.tilt), st = Math.sin(globe.tilt)
         if (globeMoved()) renderGlobeLayer(cs, ss, ct, st)
         ctx.drawImage(layer.canvas, 0, 0, view.width, view.height)
+        // re-render the skull when the zoom has changed its size noticeably
+        if (Math.abs(skullScale() - skull.scale) > 0.04 * skull.scale) buildSkullSprite()
         if (running) drawSkulls(t, cs, ss, ct, st)
     }
 
