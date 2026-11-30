@@ -10,11 +10,12 @@ const CONFIG = {
     spinSpeed: 0.06,       // globe auto-rotation, radians per second
     startLongitude: 70,    // longitude facing the viewer at start (degrees east)
     startTilt: 0.35,       // radians; positive shows more of the northern hemisphere
-    letterLife: 2.8,       // seconds a red letter stays visible
-    letterRise: 2.2,       // how many text rows a letter floats upward
+    letterLife: 2.8,       // seconds a skull stays visible
+    letterRise: 2.2,       // how many text rows a skull floats upward
 }
 
-const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+// U+2620 skull and crossbones; U+FE0E asks for the plain text glyph (not a colour emoji) so it can be drawn red
+const SYMBOL = '\u2620\uFE0E'
 const LAND_RAMP = '=*#%@'      // light -> dark
 const OCEAN_RAMP = '..::'      // light -> dark
 const COLORS = {
@@ -320,11 +321,11 @@ function drawGlobe(cs, ss, ct, st) {
 
 function drawLetters(t, cs, ss, ct, st) {
     const R = view.radius
-    const size = Math.round(view.fontSize * 1.35)
+    const size = Math.round(view.fontSize * 1.9)
     ctx.font = `bold ${size}px ${FONT_STACK}`
     ctx.textBaseline = 'middle'
     ctx.textAlign = 'center'
-    const boxW = view.cellW * 1.35
+    const boxW = ctx.measureText(SYMBOL).width + 2
     const boxH = size
 
     for (const a of active) {
@@ -344,13 +345,13 @@ function drawLetters(t, cs, ss, ct, st) {
         const sy = view.cy - v[1] * R - rise
 
         ctx.globalAlpha = alpha
-        // knock out the globe characters behind the letter so it reads cleanly
+        // knock out the globe characters behind the skull so it reads cleanly
         ctx.fillStyle = COLORS.background
         ctx.fillRect(sx - boxW / 2, sy - boxH / 2, boxW, boxH)
         ctx.fillStyle = COLORS.death
-        ctx.fillText(a.letter, sx, sy)
+        ctx.fillText(SYMBOL, sx, sy)
 
-        // a small red mark stays at the exact spot while the letter drifts up
+        // a small red mark stays at the exact spot while the skull drifts up
         if (age < CONFIG.letterLife * 0.7) {
             ctx.globalAlpha = alpha * 0.8
             ctx.font = `${view.fontSize}px ${FONT_STACK}`
@@ -376,7 +377,7 @@ function tick(now) {
     if (running) {
         while (nextEvent < events.length && events[nextEvent].time <= t) {
             const e = events[nextEvent++]
-            active.push({ ...e, born: t, letter: LETTERS[(Math.random() * LETTERS.length) | 0] })
+            active.push({ ...e, born: t })
             count++
         }
         for (let i = active.length - 1; i >= 0; i--) {
