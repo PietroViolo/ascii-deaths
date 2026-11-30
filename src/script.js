@@ -22,29 +22,27 @@ const CONFIG = {
 const SYMBOL = '☠︎'
 
 /**
- * Terrain classes, each with its own colour. On black, brighter ground gets denser
- * characters: RAMP runs from dim to bright, and `base` sets where each class sits on it.
+ * Look: black space, land in white and grey characters, water as dim pale blue.
+ * On black, brighter = denser character, so ramps run from dim to bright.
  */
-const TERRAIN = [
-    { name: 'deep water', color: [42, 99, 212], base: 0.3 },
-    { name: 'shallow water', color: [63, 166, 242], base: 0.4 },
-    { name: 'forest', color: [47, 179, 92], base: 0.55 },
-    { name: 'grassland', color: [166, 214, 74], base: 0.62 },
-    { name: 'dry land', color: [217, 165, 91], base: 0.68 },
-    { name: 'desert', color: [244, 220, 134], base: 0.82 },
-    { name: 'ice and snow', color: [242, 246, 255], base: 0.95 },
+const LAND_RAMP = '-=+*#%@'
+const OCEAN_RAMP = '.:~'
+const LAND_GREYS = [96, 128, 160, 192, 222, 248] // grey levels, dim -> bright
+const WATER_RGB = [128, 196, 214] // pale blue at full sun
+const WATER_SHADES = [0.42, 0.56, 0.7, 0.84] // night side -> full sun (kept dim)
+const PALETTE = [
+    ...LAND_GREYS.map((v) => `rgb(${v},${v},${v})`),
+    ...WATER_SHADES.map((k) => `rgb(${WATER_RGB.map((v) => Math.round(v * k)).join(',')})`),
 ]
-const RAMP = 'tvcxoB8%#WM@'
-const SHADES = [0.32, 0.52, 0.76, 1] // sunlight levels, night side -> full sun
-const PALETTE = TERRAIN.flatMap((t) =>
-    SHADES.map((k) => `rgb(${t.color.map((v) => Math.round(v * k)).join(',')})`))
+const WATER_COLOR0 = LAND_GREYS.length // palette index of the first water shade
 const COLORS = {
     background: '#000000',
-    rim: '#1d3f70',
+    rim: '#24414d',
+    star: ['#3a3f47', '#5d636c', '#8a9099'],
     death: '#ff3347',
     deathOutline: 'rgba(0, 0, 0, 0.9)',
 }
-const GLOW = 0.55 // strength of the soft glow around the characters (0 to turn off)
+const GLOW = 0.3 // strength of the soft glow around the characters (0 to turn off)
 const FONT_STACK = '"Courier New", Courier, monospace'
 
 /**
@@ -402,7 +400,7 @@ for (const r of REGIONS) {
 }
 
 /**
- * Globe rendering: one character per cell, coloured by terrain and sunlight.
+ * Globe rendering: one character per cell, land in greys and water in dim blue, shaded by sunlight.
  * Characters are batched into one string per colour per row (spaces elsewhere),
  * so a row costs one fillText per colour it contains.
  */
@@ -411,7 +409,8 @@ let rowChar = new Uint16Array(0)
 let rowBuf = new Uint16Array(0)
 const SPACE = 32
 const DOT = '.'.charCodeAt(0)
-const RAMP_CODES = [...RAMP].map((ch) => ch.charCodeAt(0))
+const RAMP_CODES = [...LAND_RAMP].map((ch) => ch.charCodeAt(0))
+const OCEAN_CODES = [...OCEAN_RAMP].map((ch) => ch.charCodeAt(0))
 const RIM_COLOR = 255
 const colorUsed = new Uint8Array(PALETTE.length)
 
@@ -470,16 +469,27 @@ function drawGlobe(g, cs, ss, ct, st) {
             const idx = mapIndex(lat, lon)
 
             const sun = Math.max(0, nx * light[0] + ny * light[1] + nz * light[2])
-            const level = sun < 0.12 ? 0 : sun < 0.38 ? 1 : sun < 0.68 ? 2 : 3
-            const cls = terrainClass[idx]
-            const color = cls * SHADES.length + level
+            const shade = 0.3 + 0.7 * sun // 0.3 (night side) .. 1 (full sun)
+            let color, code
 
-            let bright = TERRAIN[cls].base * (0.55 + 0.45 * sun) + (terrain[idx] / 255 - 0.4) * 0.12
-            let ch = Math.floor(bright * nRamp)
-            ch = ch < 0 ? 0 : ch >= nRamp ? nRamp - 1 : ch
+            if (terrainClass[idx] <= 1) {
+                // water (sea, and lakes inside countries)
+                const level = sun < 0.12 ? 0 : sun < 0.38 ? 1 : sun < 0.68 ? 2 : 3
+                color = WATER_COLOR0 + level
+                code = OCEAN_CODES[sun < 0.25 ? 0 : sun < 0.55 ? 1 : 2]
+            } else {
+                // land: sunlight plus a little texture (deserts brighter, forests dimmer)
+                const bright = 0.72 * shade + 0.28 * (terrain[idx] / 255)
+                let ch = Math.floor((bright - 0.2) / 0.8 * nRamp)
+                ch = ch < 0 ? 0 : ch >= nRamp ? nRamp - 1 : ch
+                let grey = Math.floor((bright - 0.2) / 0.8 * LAND_GREYS.length)
+                grey = grey < 0 ? 0 : grey >= LAND_GREYS.length ? LAND_GREYS.length - 1 : grey
+                color = grey
+                code = RAMP_CODES[ch]
+            }
 
             rowColor[k] = color
-            rowChar[k] = RAMP_CODES[ch]
+            rowChar[k] = code
             colorUsed[color] = 1
         }
 
@@ -512,7 +522,44 @@ const glow = { canvas: document.createElement('canvas'), ctx: null }
 glow.ctx = glow.canvas.getContext('2d')
 const REDRAW_FRACTION = 0.3 // redraw once any part of the map moved this much of a character
 
+/**
+ * Stars: a sparse, fixed sprinkle of characters in the black around the globe
+ */
+let stars = []
+
+function placeStars() {
+    stars = []
+    let seed = 7
+    const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647)
+    const count = Math.round(view.cols * view.rows * 0.004)
+    for (let i = 0; i < count; i++) {
+        const roll = rand()
+        stars.push({
+            c: Math.floor(rand() * view.cols),
+            r: Math.floor(rand() * view.rows),
+            ch: roll < 0.7 ? '.' : roll < 0.92 ? '+' : '*',
+            tone: roll < 0.55 ? 0 : roll < 0.9 ? 1 : 2,
+        })
+    }
+}
+
+function drawStars(g) {
+    const R2 = (view.radius * 1.08) ** 2
+    g.textBaseline = 'top'
+    g.font = `${view.fontSize}px ${FONT_STACK}`
+    for (const st of stars) {
+        const x = st.c * view.cellW
+        const y = st.r * view.cellH
+        const dx = x + view.cellW / 2 - view.cx
+        const dy = y + view.cellH / 2 - view.cy
+        if (dx * dx + dy * dy < R2) continue // hidden behind the globe
+        g.fillStyle = COLORS.star[st.tone]
+        g.fillText(st.ch, x, y)
+    }
+}
+
 function sizeLayers() {
+    placeStars()
     layer.canvas.width = canvas.width
     layer.canvas.height = canvas.height
     layer.ctx.setTransform(view.pixelRatio, 0, 0, view.pixelRatio, 0, 0)
@@ -539,6 +586,7 @@ function renderGlobeLayer(cs, ss, ct, st) {
     g.setTransform(1, 0, 0, 1, 0, 0)
     g.clearRect(0, 0, layer.canvas.width, layer.canvas.height)
     g.restore()
+    drawStars(g)
     drawGlobe(g, cs, ss, ct, st)
 
     if (GLOW > 0) {
