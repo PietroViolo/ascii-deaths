@@ -8,7 +8,7 @@
     --ink: #151515;
     --muted: #8795a8;
     --red: #e0001b;
-    --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", "Courier New", monospace;
+    --mono: "Courier New", Courier, monospace;
 }
 
 html,
@@ -21,7 +21,7 @@ body {
 
 pre {
     font-family: var(--mono);
-    font-size: 13px;
+    font-size: 14px;
     line-height: 1.25;
 }
 
@@ -38,12 +38,21 @@ pre {
 }
 
 .title,
-.panel,
+.side,
 .credits,
 .loading {
     position: fixed;
     pointer-events: none;
     user-select: none;
+}
+
+.side {
+    top: 24px;
+    left: 24px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
 }
 
 .title {
@@ -54,8 +63,6 @@ pre {
 }
 
 .panel {
-    top: 24px;
-    left: 24px;
     padding: 12px 14px;
     background: rgba(255, 255, 255, 0.85);
     border: 1px dashed var(--ink);
@@ -65,7 +72,7 @@ pre {
     pointer-events: auto;
     margin-top: 8px;
     font: inherit;
-    font-size: 13px;
+    font-size: 14px;
     color: var(--ink);
     background: none;
     border: none;
@@ -74,6 +81,52 @@ pre {
 
 .panel button:hover {
     color: var(--red);
+}
+
+.regions {
+    padding: 10px 14px;
+    background: rgba(255, 255, 255, 0.85);
+    border: 1px dashed var(--ink);
+}
+
+.regions-label {
+    color: var(--muted);
+    margin-bottom: 4px;
+}
+
+.region-list {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+}
+
+.region-list button {
+    pointer-events: auto;
+    padding: 4px 0;
+    font: 14px/1.2 var(--mono);
+    color: var(--ink);
+    text-align: left;
+    white-space: pre;
+    background: none;
+    border: none;
+    cursor: pointer;
+}
+
+.region-list button:hover,
+.region-list button:focus-visible {
+    color: var(--red);
+}
+
+.region-list button[aria-pressed="true"] {
+    color: var(--red);
+    font-weight: bold;
+}
+
+.panel button:focus-visible,
+.region-list button:focus-visible,
+.zoom button:focus-visible {
+    outline: 1px dashed var(--red);
+    outline-offset: 2px;
 }
 
 .zoom {
@@ -131,23 +184,45 @@ pre {
 
 @media (max-width: 760px) {
     .title {
-        top: auto;
-        bottom: 40px;
+        display: none;
     }
 
-    .title pre {
-        font-size: 10px;
+    .side {
+        top: 12px;
+        left: 12px;
     }
 
     .panel {
-        top: 12px;
-        left: 12px;
         padding: 8px 10px;
     }
 
     .panel pre,
     .panel button {
-        font-size: 11px;
+        font-size: 12px;
+    }
+
+    /* regions become a strip along the bottom on phones */
+    .regions {
+        position: fixed;
+        left: 12px;
+        right: 12px;
+        bottom: 12px;
+        padding: 6px 10px;
+    }
+
+    .regions-label {
+        display: none;
+    }
+
+    .region-list {
+        flex-direction: row;
+        flex-wrap: wrap;
+        column-gap: 12px;
+    }
+
+    .region-list button {
+        font-size: 13px;
+        padding: 6px 0;
     }
 
     .credits {

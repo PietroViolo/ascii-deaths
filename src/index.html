@@ -15,8 +15,10 @@
 +-------------------------------------+</pre>
     </header>
 
+    <div class="side">
     <aside class="panel">
-<pre>time     <span data-hud="elapsed">00:00 / 24:00</span>
+<pre>region   <span data-hud="region">World</span>
+time     <span data-hud="elapsed">00:00 / 24:00</span>
 deaths   <span class="red" data-hud="count">0</span>
 <span data-hud="bar">[........................]</span>
 
@@ -26,13 +28,19 @@ deaths   <span class="red" data-hud="count">0</span>
         <button type="button" data-hud="restart">[ restart ]</button>
     </aside>
 
+    <nav class="regions" aria-label="Choose a region">
+        <pre class="regions-label">-- region --</pre>
+        <div class="region-list" data-hud="regions"></div>
+    </nav>
+    </div>
+
     <nav class="zoom">
         <button type="button" data-zoom="in" aria-label="Zoom in">[ + ]</button>
         <button type="button" data-zoom="out" aria-label="Zoom out">[ - ]</button>
     </nav>
 
     <footer class="credits">
-<pre>drag to rotate  .  scroll or pinch to zoom  .  data: UN WPP 2024 + Kontur population + Natural Earth</pre>
+<pre>pick a region  .  drag to rotate  .  scroll or pinch to zoom  .  data: UN WPP 2024 + Kontur population + Natural Earth</pre>
     </footer>
 
     <div class="loading"><pre>loading . . .</pre></div>

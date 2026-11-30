@@ -13,7 +13,8 @@ Usage (from the repo root):
     pip install h3==4.1.2 shapely==2.0.6 pandas numpy
     python Scripts/deaths_day.py
 
-Writes static/data/deaths_day.csv with columns longitude, latitude, time.
+Writes static/data/deaths_day.csv with columns longitude, latitude, time, continent
+(1 Africa, 2 Asia, 3 Europe, 4 North America, 5 South America, 6 Oceania).
 """
 import json
 import math
@@ -135,10 +136,30 @@ hex_df = hex_df[hex_df.loc_id >= 0]
 # ---------------------------------------------------------------------------
 # Deaths per day per country (WPP: thousands per year)
 # ---------------------------------------------------------------------------
-wpp = pd.read_csv(WPP, dtype=str, encoding="utf-8-sig", low_memory=False)
-wpp = wpp[(wpp.Time == YEAR) & wpp.ISO3_code.notna()].copy()
+wpp_all = pd.read_csv(WPP, dtype=str, encoding="utf-8-sig", low_memory=False)
+wpp_all = wpp_all[wpp_all.Time == YEAR]
+wpp = wpp_all[wpp_all.ISO3_code.notna()].copy()
 wpp["loc_id"] = wpp.LocID.astype(int)
 wpp["per_day"] = wpp.Deaths.astype(float) * 1000 / DAYS_PER_YEAR
+
+# Continent of each country, by walking up the UN hierarchy (country -> subregion -> region).
+# Codes used in the CSV: 1 Africa, 2 Asia, 3 Europe, 4 North America, 5 South America, 6 Oceania.
+# Central America and the Caribbean count as North America; Russia is in Europe and Turkiye in Asia (UN regions).
+# 918 is the "Northern America" subregion code that USA/Canada point to (no row of its own in WPP)
+CONTINENT_OF_UN_ID = {903: 1, 935: 2, 908: 3, 905: 4, 918: 4, 915: 4, 916: 4, 931: 5, 909: 6}
+_tree = wpp_all.dropna(subset=["ParentID"])
+parent_of = dict(zip(_tree.LocID.astype(int), _tree.ParentID.astype(int)))
+
+
+def continent_of(loc_id):
+    seen = set()
+    while loc_id in parent_of and loc_id not in seen:
+        if loc_id in CONTINENT_OF_UN_ID:
+            return CONTINENT_OF_UN_ID[loc_id]
+        seen.add(loc_id)
+        loc_id = parent_of[loc_id]
+    return CONTINENT_OF_UN_ID.get(loc_id, 0)
+
 
 rows = []
 matched_deaths = 0.0
@@ -163,7 +184,7 @@ for loc_id, group in hex_df.groupby("loc_id"):
     lon = lon0 + (r_km * np.cos(theta)) / (111.32 * np.cos(np.radians(lat0)))
     lon = (lon + 180) % 360 - 180
     t = rng.random(n) * SECONDS
-    rows.append(np.column_stack([lon, lat, t]))
+    rows.append(np.column_stack([lon, lat, t, np.full(n, continent_of(int(loc_id)))]))
 
 out = np.vstack(rows)
 out = out[np.argsort(out[:, 2])]
@@ -171,6 +192,7 @@ pd.DataFrame({
     "longitude": np.round(out[:, 0], 3),
     "latitude": np.round(out[:, 1], 3),
     "time": np.round(out[:, 2], 3),
+    "continent": out[:, 3].astype(int),
 }).to_csv(OUT, index=False)
 
 world_per_day = wpp.per_day.sum()
@@ -178,6 +200,9 @@ print(f"hexagons: {len(hex_df):,} assigned, {len(unassigned):,} unassigned "
       f"({unassigned.population.sum():,.0f} people)")
 print(f"WPP deaths per day: {world_per_day:,.0f}; in matched countries: {matched_deaths:,.0f}")
 print(f"wrote {len(out):,} deaths to {OUT.relative_to(ROOT)}")
+names = {0: "unknown", 1: "Africa", 2: "Asia", 3: "Europe", 4: "North America", 5: "South America", 6: "Oceania"}
+counts = pd.Series(out[:, 3].astype(int)).value_counts().sort_index()
+print("by continent: " + ", ".join(f"{names[k]} {v:,}" for k, v in counts.items()))
 unmatched = wpp[~wpp.loc_id.isin(hex_df.loc_id.unique())]
 print(f"WPP countries with no hexagons ({len(unmatched)}): "
       f"{unmatched.per_day.sum():,.0f} deaths/day, e.g. "

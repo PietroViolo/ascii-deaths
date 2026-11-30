@@ -30,7 +30,22 @@ const COLORS = {
     rim: '#c9d0d9',
     death: '#e0001b',
 }
-const FONT_STACK = 'ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", "Courier New", monospace'
+const FONT_STACK = '"Courier New", Courier, monospace'
+
+/**
+ * Regions for the menu on the left. `code` matches the continent column in deaths_day.csv
+ * (UN regions: Central America and the Caribbean are in North America, Russia in Europe).
+ * lon / lat is where the camera points, zoom how close it gets.
+ */
+const REGIONS = [
+    { code: 0, name: 'World' },
+    { code: 1, name: 'Africa', lon: 18, lat: 3, zoom: 1.55 },
+    { code: 2, name: 'Asia', lon: 92, lat: 32, zoom: 1.3 },
+    { code: 3, name: 'Europe', lon: 22, lat: 53, zoom: 2.1 },
+    { code: 4, name: 'North America', lon: -98, lat: 36, zoom: 1.5 },
+    { code: 5, name: 'South America', lon: -60, lat: -17, zoom: 1.75 },
+    { code: 6, name: 'Oceania', lon: 147, lat: -24, zoom: 1.8 },
+]
 
 /**
  * Canvas
@@ -83,10 +98,42 @@ function setZoom(z) {
     globe.zoom = Math.max(0.6, Math.min(CONFIG.maxZoom, z))
 }
 
+/**
+ * Camera flights: ease spin / tilt / zoom to a target over ~1.4 s.
+ * Any drag, pinch or wheel cancels the flight so the user stays in control.
+ */
+let flight = null
+
+function flyTo(target, duration = 1400) {
+    // take the short way round
+    let spin = target.spin
+    while (spin - globe.spin > Math.PI) spin -= 2 * Math.PI
+    while (spin - globe.spin < -Math.PI) spin += 2 * Math.PI
+    flight = {
+        start: performance.now(),
+        duration,
+        from: { spin: globe.spin, tilt: globe.tilt, zoom: globe.zoom },
+        to: { spin, tilt: target.tilt, zoom: target.zoom },
+    }
+}
+
+function updateFlight(now) {
+    if (!flight) return
+    const p = Math.min(1, (now - flight.start) / flight.duration)
+    const e = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2 // ease in-out cubic
+    const { from, to } = flight
+    globe.spin = from.spin + (to.spin - from.spin) * e
+    globe.tilt = from.tilt + (to.tilt - from.tilt) * e
+    // interpolate zoom geometrically so zooming in and out feel the same
+    globe.zoom = from.zoom * Math.pow(to.zoom / from.zoom, e)
+    if (p >= 1) flight = null
+}
+
 const pointers = new Map()
 let pinchStart = null
 
 canvas.addEventListener('pointerdown', (e) => {
+    flight = null
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
     canvas.setPointerCapture(e.pointerId)
     if (pointers.size === 2) {
@@ -118,11 +165,12 @@ canvas.addEventListener('pointerup', endPointer)
 canvas.addEventListener('pointercancel', endPointer)
 canvas.addEventListener('wheel', (e) => {
     e.preventDefault()
+    flight = null
     setZoom(globe.zoom * Math.exp(-e.deltaY * 0.0015))
 }, { passive: false })
 
-document.querySelector('[data-zoom="in"]').addEventListener('click', () => setZoom(globe.zoom * 1.5))
-document.querySelector('[data-zoom="out"]').addEventListener('click', () => setZoom(globe.zoom / 1.5))
+document.querySelector('[data-zoom="in"]').addEventListener('click', () => { flight = null; setZoom(globe.zoom * 1.5) })
+document.querySelector('[data-zoom="out"]').addEventListener('click', () => { flight = null; setZoom(globe.zoom / 1.5) })
 
 /**
  * Map data, sampled at high resolution so zooming in stays sharp
@@ -183,8 +231,10 @@ function normalize(v) {
 }
 
 /**
- * Deaths data: stored as flat arrays sorted by time
+ * Deaths data: every death is kept in all*, sorted by time; ev* hold the
+ * selected region's deaths (a filtered copy), which is what plays and counts.
  */
+const all = { time: null, x: null, y: null, z: null, continent: null, count: 0 }
 let evTime = new Float32Array(0)
 let evX = new Float32Array(0)
 let evY = new Float32Array(0)
@@ -208,22 +258,25 @@ const dataReady = new Promise((resolve) => {
                 const key = `${lon}|${lat}|${time}`
                 if (seen.has(key)) continue
                 seen.add(key)
-                list.push([time, lon, lat])
+                list.push([time, lon, lat, row.continent | 0])
             }
             list.sort((a, b) => a[0] - b[0])
 
-            evCount = list.length
-            evTime = new Float32Array(evCount)
-            evX = new Float32Array(evCount)
-            evY = new Float32Array(evCount)
-            evZ = new Float32Array(evCount)
-            list.forEach(([time, lon, lat], i) => {
+            const n = list.length
+            all.count = n
+            all.time = new Float32Array(n)
+            all.x = new Float32Array(n)
+            all.y = new Float32Array(n)
+            all.z = new Float32Array(n)
+            all.continent = new Uint8Array(n)
+            list.forEach(([time, lon, lat, continent], i) => {
                 const la = degToRad(lat)
                 const lo = degToRad(lon)
-                evTime[i] = time
-                evX[i] = Math.cos(la) * Math.sin(lo)
-                evY[i] = Math.sin(la)
-                evZ[i] = Math.cos(la) * Math.cos(lo)
+                all.time[i] = time
+                all.x[i] = Math.cos(la) * Math.sin(lo)
+                all.y[i] = Math.sin(la)
+                all.z[i] = Math.cos(la) * Math.cos(lo)
+                all.continent[i] = continent
             })
             resolve()
         },
@@ -238,6 +291,8 @@ const hud = {
     count: document.querySelector('[data-hud="count"]'),
     bar: document.querySelector('[data-hud="bar"]'),
     status: document.querySelector('[data-hud="status"]'),
+    region: document.querySelector('[data-hud="region"]'),
+    regions: document.querySelector('[data-hud="regions"]'),
     restart: document.querySelector('[data-hud="restart"]'),
 }
 const BAR_WIDTH = 24 // one # per hour
@@ -267,6 +322,53 @@ function restart() {
     hud.status.textContent = ''
 }
 hud.restart.addEventListener('click', restart)
+
+/**
+ * Region selection: filter the deaths, restart the day, fly the camera there
+ */
+let region = REGIONS[0]
+const regionButtons = []
+
+function selectRegion(next) {
+    region = next
+    const keep = []
+    for (let i = 0; i < all.count; i++) {
+        if (next.code === 0 || all.continent[i] === next.code) keep.push(i)
+    }
+    evCount = keep.length
+    evTime = new Float32Array(evCount)
+    evX = new Float32Array(evCount)
+    evY = new Float32Array(evCount)
+    evZ = new Float32Array(evCount)
+    keep.forEach((src, i) => {
+        evTime[i] = all.time[src]
+        evX[i] = all.x[src]
+        evY[i] = all.y[src]
+        evZ[i] = all.z[src]
+    })
+
+    hud.region.textContent = next.name
+    for (const { button, r } of regionButtons) {
+        const on = r === next
+        button.textContent = `${on ? '[x]' : '[ ]'} ${r.name}`
+        button.setAttribute('aria-pressed', String(on))
+    }
+    restart()
+
+    if (next.code === 0) {
+        flyTo({ spin: globe.spin, tilt: CONFIG.startTilt, zoom: 1 })
+    } else {
+        flyTo({ spin: -degToRad(next.lon), tilt: degToRad(next.lat), zoom: next.zoom })
+    }
+}
+
+for (const r of REGIONS) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.addEventListener('click', () => { if (running) selectRegion(r) })
+    hud.regions.appendChild(button)
+    regionButtons.push({ button, r })
+}
 
 /**
  * Globe rendering: one character per cell, dark dense characters for land,
@@ -415,8 +517,10 @@ function tick(now) {
     const dt = Math.min(0.1, (now - lastFrame) / 1000)
     lastFrame = now
 
+    updateFlight(now)
+    // auto-rotate only in World view (a chosen continent stays in front);
     // spin slower when zoomed in so the view doesn't race past
-    if (pointers.size === 0) globe.spin += (CONFIG.spinSpeed / globe.zoom) * dt
+    if (region.code === 0 && !flight && pointers.size === 0) globe.spin += (CONFIG.spinSpeed / globe.zoom) * dt
     view.radius = Math.min(view.width, view.height) * (view.width < 600 ? 0.46 : 0.4) * globe.zoom
 
     const t = running ? Math.max(0, Math.min(CONFIG.duration, (now - startTime) / 1000)) : 0
@@ -425,7 +529,8 @@ function tick(now) {
         while (nextEvent < evCount && evTime[nextEvent] <= t) nextEvent++
         while (firstVisible < nextEvent && t - evTime[firstVisible] > CONFIG.skullLife) firstVisible++
         if (t >= CONFIG.duration && !hud.status.textContent) {
-            hud.status.textContent = `-- one day: ${nextEvent.toLocaleString('en-US')} ${CONFIG.label} --`
+            const where = region.code === 0 ? '' : ` in ${region.name}`
+            hud.status.textContent = `-- one day${where}: ${nextEvent.toLocaleString('en-US')} ${CONFIG.label} --`
         }
         updateHud(t, nextEvent)
     }
@@ -448,7 +553,7 @@ resize()
 Promise.all([mapReady, dataReady]).then(() => {
     document.body.classList.add('ready')
     running = true
-    restart()
+    selectRegion(REGIONS[0])
 })
 
 requestAnimationFrame(tick)
