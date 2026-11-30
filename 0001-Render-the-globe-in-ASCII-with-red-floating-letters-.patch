@@ -1,0 +1,1017 @@
+From 7b43bf9db60b1f490021eab4abf43dc4dd3ed052 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 30 Nov 2026 03:34:19 +0000
+Subject: [PATCH] Render the globe in ASCII with red floating letters for
+ deaths
+
+Replace the Three.js globe with a canvas-drawn ASCII globe on a white
+background. Land and ocean come from the existing Earth textures and the
+globe auto-rotates (drag to rotate, scroll to zoom). Each death from
+static/data/deaths.csv appears as a red letter that floats up and fades.
+Exact duplicate rows in the CSV are skipped so each death counts once.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01KjxyeWMGggSFZePYLh3Zyc
+---
+ src/index.html |  30 +-
+ src/script.js  | 757 ++++++++++++++++++++++++-------------------------
+ src/style.css  | 127 ++++++++-
+ 3 files changed, 510 insertions(+), 404 deletions(-)
+
+diff --git a/src/index.html b/src/index.html
+index 5f96747..14f02bc 100644
+--- a/src/index.html
++++ b/src/index.html
+@@ -3,11 +3,35 @@
+ <head>
+     <meta charset="UTF-8">
+     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+-    <title>Earth</title>
++    <title>One hour of deaths</title>
+     <link rel="stylesheet" href="./style.css">
+ </head>
+ <body>
+-    <canvas class="webgl"></canvas>
++    <canvas class="ascii"></canvas>
++
++    <header class="title">
++<pre>+---------------------------------------+
++|  O N E   H O U R   O F   D E A T H S  |
+++---------------------------------------+</pre>
++    </header>
++
++    <aside class="panel">
++<pre>time     <span data-hud="elapsed">00:00 / 60:00</span>
++deaths   <span class="red" data-hud="count">0</span>
++<span data-hud="bar">[........................]</span>
++
++<span class="red"><b>A</b></span>  one death
++1 s  one real minute
++<span data-hud="status" class="red"></span></pre>
++        <button type="button" data-hud="restart">[ restart ]</button>
++    </aside>
++
++    <footer class="credits">
++<pre>drag to rotate  .  scroll to zoom  .  data: UN WPP 2024 + Kontur population</pre>
++    </footer>
++
++    <div class="loading"><pre>loading . . .</pre></div>
++
+     <script type="module" src="./script.js"></script>
+ </body>
+-</html>
+\ No newline at end of file
++</html>
+diff --git a/src/script.js b/src/script.js
+index f2465b6..4f29002 100644
+--- a/src/script.js
++++ b/src/script.js
+@@ -1,433 +1,410 @@
+-import * as THREE from 'three';
+-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+-import GUI from 'lil-gui';
+-import earthVertexShader from './shaders/earth/vertex.glsl';
+-import earthFragmentShader from './shaders/earth/fragment.glsl';
+-import atmosphereVertexShader from './shaders/atmosphere/vertex.glsl';
+-import atmosphereFragmentShader from './shaders/atmosphere/fragment.glsl';
+-import Papa from 'papaparse';
++import Papa from 'papaparse'
+ 
+ /**
+- * Base
++ * Config
+  */
+-// Debug
+-//const gui = new GUI();
+-
+-// Canvas
+-const canvas = document.querySelector('canvas.webgl');
+-
+-// Scene
+-const scene = new THREE.Scene();
+-
+-// Loaders
+-const textureLoader = new THREE.TextureLoader();
+-
+-// Textures
+-const earthDayTexture = textureLoader.load('./earth/day.jpg');
+-earthDayTexture.colorSpace = THREE.SRGBColorSpace;
+-earthDayTexture.anisotropy = 8;
+-
+-const earthNightTexture = textureLoader.load('./earth/night.jpg');
+-earthNightTexture.colorSpace = THREE.SRGBColorSpace;
+-earthNightTexture.anisotropy = 8;
+-
+-const earthSpecularCloudsTexture = textureLoader.load('./earth/specularClouds.jpg');
+-earthSpecularCloudsTexture.anisotropy = 8;
+-
+-// Mesh
+-const earthGeometry = new THREE.SphereGeometry(2, 64, 64);
+-const earthMaterial = new THREE.ShaderMaterial({
+-    vertexShader: earthVertexShader,
+-    fragmentShader: earthFragmentShader,
+-    transparent: false,
+-    uniforms: {
+-        uDayTexture: new THREE.Uniform(earthDayTexture),
+-        uNightTexture: new THREE.Uniform(earthNightTexture),
+-        uSpecularCloudsTexture: new THREE.Uniform(earthSpecularCloudsTexture),
+-        uSunDirection: new THREE.Uniform(new THREE.Vector3(0, 0, 1)),
+-        uAtmosphereDayColor: new THREE.Uniform(new THREE.Color('#00aaff')),
+-        uAtmosphereTwilightColor: new THREE.Uniform(new THREE.Color('#ff6600')),
+-    },
+-});
+-const earth = new THREE.Mesh(earthGeometry, earthMaterial);
+-scene.add(earth);
+-
+-// Atmosphere
+-const atmosphereMaterial = new THREE.ShaderMaterial({
+-    side: THREE.BackSide,
+-    transparent: true,
+-    vertexShader: atmosphereVertexShader,
+-    fragmentShader: atmosphereFragmentShader,
+-    uniforms: {
+-        uSunDirection: new THREE.Uniform(new THREE.Vector3(0, 0, 0.2)),
+-        uAtmosphereDayColor: new THREE.Uniform(new THREE.Color('#00aaff')),
+-        uAtmosphereTwilightColor: new THREE.Uniform(new THREE.Color('#ff6600')),
+-    },
+-});
+-
+-const atmosphere = new THREE.Mesh(earthGeometry, atmosphereMaterial);
+-atmosphere.scale.set(1.04, 1.04, 1.04);
+-scene.add(atmosphere);
++const CONFIG = {
++    dataUrl: './data/deaths.csv', // swap for './data/births.csv' to show births
++    label: 'deaths',
++    duration: 60,          // seconds on screen; 1 second = 1 real minute, so 60 s = one hour
++    spinSpeed: 0.06,       // globe auto-rotation, radians per second
++    startLongitude: 70,    // longitude facing the viewer at start (degrees east)
++    startTilt: 0.35,       // radians; positive shows more of the northern hemisphere
++    letterLife: 2.8,       // seconds a red letter stays visible
++    letterRise: 2.2,       // how many text rows a letter floats upward
++}
++
++const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
++const LAND_RAMP = '=*#%@'      // light -> dark
++const OCEAN_RAMP = '..::'      // light -> dark
++const COLORS = {
++    background: '#ffffff',
++    land: '#151515',
++    ocean: '#9fb0c4',
++    rim: '#c9d0d9',
++    death: '#e0001b',
++}
++const FONT_STACK = 'ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", "Courier New", monospace'
+ 
+ /**
+- * Camera
++ * Canvas
+  */
+-const sizes = {
+-    width: window.innerWidth,
+-    height: window.innerHeight,
+-    pixelRatio: Math.min(window.devicePixelRatio, 2),
+-};
+-
+-window.addEventListener('resize', () => {
+-    sizes.width = window.innerWidth;
+-    sizes.height = window.innerHeight;
+-    sizes.pixelRatio = Math.min(window.devicePixelRatio, 2);
+-
+-    camera.aspect = sizes.width / sizes.height;
+-    camera.updateProjectionMatrix();
+-
+-    renderer.setSize(sizes.width, sizes.height);
+-    renderer.setPixelRatio(sizes.pixelRatio);
+-});
+-
+-const camera = new THREE.PerspectiveCamera(25, sizes.width / sizes.height, 0.1, 100);
+-camera.position.x = 12;
+-camera.position.y = 5;
+-camera.position.z = 4;
+-scene.add(camera);
+-
+-// Controls
+-const controls = new OrbitControls(camera, canvas);
+-controls.enableDamping = true;
+-
+-// Renderer
+-const renderer = new THREE.WebGLRenderer({
+-    canvas: canvas,
+-    antialias: true,
+-});
+-renderer.setSize(sizes.width, sizes.height);
+-renderer.setPixelRatio(sizes.pixelRatio);
+-renderer.setClearColor('#000011');
++const canvas = document.querySelector('canvas.ascii')
++const ctx = canvas.getContext('2d')
++
++const view = {
++    width: 0, height: 0, pixelRatio: 1,
++    fontSize: 12, cellW: 7, cellH: 12, cols: 0, rows: 0,
++    radius: 0, cx: 0, cy: 0,
++}
++
++function resize() {
++    view.width = window.innerWidth
++    view.height = window.innerHeight
++    view.pixelRatio = Math.min(window.devicePixelRatio || 1, 2)
++
++    canvas.width = Math.floor(view.width * view.pixelRatio)
++    canvas.height = Math.floor(view.height * view.pixelRatio)
++    canvas.style.width = `${view.width}px`
++    canvas.style.height = `${view.height}px`
++    ctx.setTransform(view.pixelRatio, 0, 0, view.pixelRatio, 0, 0)
++
++    const minSide = Math.min(view.width, view.height)
++    view.fontSize = Math.max(8, Math.min(14, Math.round(minSide / 72)))
++    ctx.font = `${view.fontSize}px ${FONT_STACK}`
++    view.cellW = ctx.measureText('M').width
++    view.cellH = view.fontSize
++    view.cols = Math.ceil(view.width / view.cellW)
++    view.rows = Math.ceil(view.height / view.cellH)
++    view.cx = view.width / 2
++    view.cy = view.height / 2 + view.cellH
++}
++window.addEventListener('resize', resize)
++resize()
+ 
+ /**
+- * Text
++ * Globe state + interaction
+  */
++const globe = {
++    spin: -degToRad(CONFIG.startLongitude),
++    tilt: CONFIG.startTilt,
++    zoom: 1,
++}
+ 
+-// Create a title element
+-const titleElement = document.createElement('div');
+-titleElement.style.position = 'absolute';
+-titleElement.style.top = '10px';
+-titleElement.style.width = '100%';
+-titleElement.style.textAlign = 'center';
+-titleElement.style.color = '#ffffff';
+-titleElement.style.fontSize = '36px';
+-titleElement.style.fontFamily = 'Augustus, sans-serif';
+-titleElement.style.fontWeight = 'bold';
+-titleElement.style.textShadow = '2px 2px 4px rgba(0, 0, 0, 0.7)';
+-titleElement.style.zIndex = '1000';
+-titleElement.innerText = '';
+-document.body.appendChild(titleElement);
+-
+-// Create a timer element
+-const timerElement = document.createElement('div');
+-timerElement.style.position = 'absolute';
+-timerElement.style.top = '20px';
+-timerElement.style.left = '20px';
+-timerElement.style.color = '#ffffff';
+-timerElement.style.fontSize = '20px';
+-timerElement.style.fontFamily = 'Augustus, sans-serif';
+-timerElement.style.background = 'rgba(0, 0, 0, 0.5)';
+-timerElement.style.padding = '10px';
+-timerElement.style.borderRadius = '5px';
+-timerElement.style.zIndex = '1000';
+-timerElement.innerText = 'Elapsed Time: 0.00s';
+-document.body.appendChild(timerElement);
+-
+-// Create a total deaths element
+-const deathsElement = document.createElement('div');
+-deathsElement.style.position = 'absolute';
+-deathsElement.style.top = '60px';
+-deathsElement.style.left = '20px';
+-deathsElement.style.color = '#ffffff';
+-deathsElement.style.fontSize = '20px';
+-deathsElement.style.fontFamily = 'Augustus, sans-serif';
+-deathsElement.style.background = 'rgba(0, 0, 0, 0.5)';
+-deathsElement.style.padding = '10px';
+-deathsElement.style.borderRadius = '5px';
+-deathsElement.style.zIndex = '1000';
+-deathsElement.innerText = 'Total Births: 0';
+-//document.body.appendChild(deathsElement);
+-
+-
+-// Africa
+-const deathsElementAfrica = document.createElement('div');
+-deathsElementAfrica.style.position = 'absolute';
+-deathsElementAfrica.style.top = '120px';
+-deathsElementAfrica.style.left = '20px';
+-deathsElementAfrica.style.color = '#ffffff';
+-deathsElementAfrica.style.fontSize = '20px';
+-deathsElementAfrica.style.fontFamily = 'Augustus, sans-serif';
+-deathsElementAfrica.style.background = 'rgba(0, 0, 0, 0.5)';
+-deathsElementAfrica.style.padding = '10px';
+-deathsElementAfrica.style.borderRadius = '5px';
+-deathsElementAfrica.style.zIndex = '1000';
+-deathsElementAfrica.innerText = 'Total Births: 0';
+-//document.body.appendChild(deathsElementAfrica);
+-
+-
+-// Asia
+-const deathsElementAsia = document.createElement('div');
+-deathsElementAsia.style.position = 'absolute';
+-deathsElementAsia.style.top = '180px';
+-deathsElementAsia.style.left = '20px';
+-deathsElementAsia.style.color = '#ffffff';
+-deathsElementAsia.style.fontSize = '20px';
+-deathsElementAsia.style.fontFamily = 'Augustus, sans-serif';
+-deathsElementAsia.style.background = 'rgba(0, 0, 0, 0.5)';
+-deathsElementAsia.style.padding = '10px';
+-deathsElementAsia.style.borderRadius = '5px';
+-deathsElementAsia.style.zIndex = '1000';
+-deathsElementAsia.innerText = 'Total Births: 0';
+-//document.body.appendChild(deathsElementAsia);
+-
+-
+-
+-// Europe
+-const deathsElementEurope = document.createElement('div');
+-deathsElementEurope.style.position = 'absolute';
+-deathsElementEurope.style.top = '240px';
+-deathsElementEurope.style.left = '20px';
+-deathsElementEurope.style.color = '#ffffff';
+-deathsElementEurope.style.fontSize = '20px';
+-deathsElementEurope.style.fontFamily = 'Augustus, sans-serif';
+-deathsElementEurope.style.background = 'rgba(0, 0, 0, 0.5)';
+-deathsElementEurope.style.padding = '10px';
+-deathsElementEurope.style.borderRadius = '5px';
+-deathsElementEurope.style.zIndex = '1000';
+-deathsElementEurope.innerText = 'Total Births: 0';
+-//document.body.appendChild(deathsElementEurope);
+-
+-
+-
+-// South America
+-const deathsElementSouthAmerica = document.createElement('div');
+-deathsElementSouthAmerica.style.position = 'absolute';
+-deathsElementSouthAmerica.style.top = '300px';
+-deathsElementSouthAmerica.style.left = '20px';
+-deathsElementSouthAmerica.style.color = '#ffffff';
+-deathsElementSouthAmerica.style.fontSize = '20px';
+-deathsElementSouthAmerica.style.fontFamily = 'Augustus, sans-serif';
+-deathsElementSouthAmerica.style.background = 'rgba(0, 0, 0, 0.5)';
+-deathsElementSouthAmerica.style.padding = '10px';
+-deathsElementSouthAmerica.style.borderRadius = '5px';
+-deathsElementSouthAmerica.style.zIndex = '1000';
+-deathsElementSouthAmerica.innerText = 'Total Births: 0';
+-//document.body.appendChild(deathsElementSouthAmerica);
+-
+-
+-// North America
+-const deathsElementNorthAmerica = document.createElement('div');
+-deathsElementNorthAmerica.style.position = 'absolute';
+-deathsElementNorthAmerica.style.top = '360px';
+-deathsElementNorthAmerica.style.left = '20px';
+-deathsElementNorthAmerica.style.color = '#ffffff';
+-deathsElementNorthAmerica.style.fontSize = '20px';
+-deathsElementNorthAmerica.style.fontFamily = 'Augustus, sans-serif';
+-deathsElementNorthAmerica.style.background = 'rgba(0, 0, 0, 0.5)';
+-deathsElementNorthAmerica.style.padding = '10px';
+-deathsElementNorthAmerica.style.borderRadius = '5px';
+-deathsElementNorthAmerica.style.zIndex = '1000';
+-deathsElementNorthAmerica.innerText = 'Total Births: 0';
+-//document.body.appendChild(deathsElementNorthAmerica);
+-
+-
+-
+-// Oceania
+-const deathsElementOceania = document.createElement('div');
+-deathsElementOceania.style.position = 'absolute';
+-deathsElementOceania.style.top = '420px';
+-deathsElementOceania.style.left = '20px';
+-deathsElementOceania.style.color = '#ffffff';
+-deathsElementOceania.style.fontSize = '20px';
+-deathsElementOceania.style.fontFamily = 'Augustus, sans-serif';
+-deathsElementOceania.style.background = 'rgba(0, 0, 0, 0.5)';
+-deathsElementOceania.style.padding = '10px';
+-deathsElementOceania.style.borderRadius = '5px';
+-deathsElementOceania.style.zIndex = '1000';
+-deathsElementOceania.innerText = 'Total Births: 0';
+-//document.body.appendChild(deathsElementOceania);
+-
++function degToRad(deg) { return (deg * Math.PI) / 180 }
++
++let dragging = false
++let lastPointer = null
++canvas.addEventListener('pointerdown', (e) => {
++    dragging = true
++    lastPointer = { x: e.clientX, y: e.clientY }
++    canvas.setPointerCapture(e.pointerId)
++})
++canvas.addEventListener('pointermove', (e) => {
++    if (!dragging) return
++    const dx = e.clientX - lastPointer.x
++    const dy = e.clientY - lastPointer.y
++    lastPointer = { x: e.clientX, y: e.clientY }
++    const k = 1 / (view.radius || 1)
++    globe.spin += dx * k
++    globe.tilt = Math.max(-1.3, Math.min(1.3, globe.tilt + dy * k))
++})
++const endDrag = () => { dragging = false }
++canvas.addEventListener('pointerup', endDrag)
++canvas.addEventListener('pointercancel', endDrag)
++canvas.addEventListener('wheel', (e) => {
++    e.preventDefault()
++    globe.zoom = Math.max(0.5, Math.min(2.5, globe.zoom * Math.exp(-e.deltaY * 0.001)))
++}, { passive: false })
+ 
+ /**
+- * Glowing Particles
++ * Textures -> lookup tables
++ * specularClouds.jpg: red channel is high over water (used as land/ocean mask)
++ * day.jpg: brightness adds terrain detail (deserts lighter, forests darker)
+  */
+-const particles = [];
+-
+-function createGlowingParticle(position, time) {
+-    const particleGeometry = new THREE.BufferGeometry();
+-    const offset = 0.01;
+-    const offsetPosition = position.clone().normalize().multiplyScalar(offset);
+-    const finalPosition = position.clone().add(offsetPosition);
+-
+-    particleGeometry.setAttribute('position', new THREE.Float32BufferAttribute(finalPosition.toArray(), 3));
+-
+-    const particleTexture = textureLoader.load('./textures/glow-particle.png');
+-
+-    const particleMaterial = new THREE.PointsMaterial({
+-        map: particleTexture,
+-        color: 0xffff99,
+-        size: 0.2,
+-        sizeAttenuation: true,
+-        transparent: true,
+-        opacity: 0.0,
+-        blending: THREE.AdditiveBlending,
+-        depthWrite: false,
+-    });
+-
+-    const particle = new THREE.Points(particleGeometry, particleMaterial);
+-
+-    earth.add(particle);
+-
+-    particles.push({
+-        particle,
+-        material: particleMaterial,
+-        timeToGlow: time * 1000,
+-        timeToFade: (time + 5) * 1000,
+-    });
++const TEX_W = 1024
++const TEX_H = 512
++let waterMask = null
++let terrain = null
++
++function loadImage(src) {
++    return new Promise((resolve, reject) => {
++        const img = new Image()
++        img.onload = () => resolve(img)
++        img.onerror = reject
++        img.src = src
++    })
+ }
+ 
+-function updateParticles(elapsedTime) {
+-    particles.forEach((particle) => {
+-        const timeToGlow = particle.timeToGlow / 1000;
+-        const timeToFade = particle.timeToFade / 1000;
+-        const fadeDuration = 0.2;
++function imagePixels(img) {
++    const c = document.createElement('canvas')
++    c.width = TEX_W
++    c.height = TEX_H
++    const cctx = c.getContext('2d', { willReadFrequently: true })
++    cctx.drawImage(img, 0, 0, TEX_W, TEX_H)
++    return cctx.getImageData(0, 0, TEX_W, TEX_H).data
++}
+ 
+-        if (elapsedTime >= timeToGlow && elapsedTime < timeToGlow + fadeDuration) {
+-            const fadeInProgress = (elapsedTime - timeToGlow) / fadeDuration;
+-            particle.material.opacity = THREE.MathUtils.lerp(0, 1, fadeInProgress);
+-        }
++const texturesReady = Promise.all([
++    loadImage('./earth/specularClouds.jpg'),
++    loadImage('./earth/day.jpg'),
++]).then(([specImg, dayImg]) => {
++    const spec = imagePixels(specImg)
++    const day = imagePixels(dayImg)
++    waterMask = new Uint8Array(TEX_W * TEX_H)
++    terrain = new Float32Array(TEX_W * TEX_H)
++    for (let i = 0; i < TEX_W * TEX_H; i++) {
++        waterMask[i] = spec[i * 4] > 100 ? 1 : 0
++        const r = day[i * 4], g = day[i * 4 + 1], b = day[i * 4 + 2]
++        terrain[i] = (0.299 * r + 0.587 * g + 0.114 * b) / 255
++    }
++})
++
++function texIndex(lat, lon) {
++    let u = (lon + Math.PI) / (2 * Math.PI)
++    let v = (Math.PI / 2 - lat) / Math.PI
++    let x = Math.floor(u * TEX_W) % TEX_W
++    let y = Math.min(TEX_H - 1, Math.max(0, Math.floor(v * TEX_H)))
++    if (x < 0) x += TEX_W
++    return y * TEX_W + x
++}
+ 
+-        if (elapsedTime >= timeToGlow + fadeDuration && elapsedTime < timeToFade - fadeDuration) {
+-            particle.material.opacity = 1.0;
+-        }
++/**
++ * Projection helpers
++ * Globe space: x = cos(lat) sin(lon), y = sin(lat), z = cos(lat) cos(lon)
++ * View = tilt(X axis) * spin(Y axis) * globe
++ */
++const light = normalize([-0.45, 0.4, 0.8])
+ 
+-        if (elapsedTime >= timeToFade - fadeDuration && elapsedTime < timeToFade) {
+-            const fadeOutProgress = (timeToFade - elapsedTime) / fadeDuration;
+-            particle.material.opacity = THREE.MathUtils.lerp(0, 1, fadeOutProgress);
+-        }
++function normalize(v) {
++    const l = Math.hypot(v[0], v[1], v[2])
++    return [v[0] / l, v[1] / l, v[2] / l]
++}
+ 
+-        if (elapsedTime >= timeToFade) {
+-            particle.material.opacity = 0.0;
+-        }
+-    });
++function toView(gx, gy, gz, cs, ss, ct, st, out) {
++    const x1 = gx * cs + gz * ss
++    const z1 = -gx * ss + gz * cs
++    out[0] = x1
++    out[1] = gy * ct - z1 * st
++    out[2] = gy * st + z1 * ct
++    return out
+ }
+ 
+ /**
+- * Load CSV Data
++ * Deaths data
+  */
+-Papa.parse('/data/births.csv', {
+-    download: true,
+-    header: true,
+-    skipEmptyLines: true,
+-    dynamicTyping: true,
+-    complete: (results) => {
+-        results.data.forEach((row) => {
+-            const lon = parseFloat(row.longitude);
+-            const lat = parseFloat(row.latitude);
+-            const time = parseFloat(row.time);
+-
+-            if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+-                const position = new THREE.Vector3();
+-                const latRad = THREE.MathUtils.degToRad(lat);
+-                const lonRad = THREE.MathUtils.degToRad(lon);
+-                const radius = 2;
+-                position.set(
+-                    radius * Math.cos(latRad) * Math.cos(lonRad),
+-                    radius * Math.sin(latRad),
+-                    radius * Math.cos(latRad) * Math.sin(-lonRad)
+-                );
+-
+-                createGlowingParticle(position, time);
++const events = []
++const active = []
++let nextEvent = 0
++let count = 0
++
++const dataReady = new Promise((resolve) => {
++    Papa.parse(CONFIG.dataUrl, {
++        download: true,
++        header: true,
++        skipEmptyLines: true,
++        dynamicTyping: true,
++        complete: (results) => {
++            // The R pipeline's final join duplicates some rows (same place, same timestamp);
++            // drop exact duplicates so each event is counted once.
++            const seen = new Set()
++            for (const row of results.data) {
++                const lon = parseFloat(row.longitude)
++                const lat = parseFloat(row.latitude)
++                const time = parseFloat(row.time)
++                if (!(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 && time >= 0)) continue
++                const key = `${lon}|${lat}|${time}`
++                if (seen.has(key)) continue
++                seen.add(key)
++                const la = degToRad(lat)
++                const lo = degToRad(lon)
++                events.push({
++                    time,
++                    x: Math.cos(la) * Math.sin(lo),
++                    y: Math.sin(la),
++                    z: Math.cos(la) * Math.cos(lo),
++                })
+             }
+-        });
+-    },
+-});
++            events.sort((a, b) => a.time - b.time)
++            resolve()
++        },
++    })
++})
+ 
+ /**
+- * Add Reset Button
++ * HUD
+  */
+-// Create the reset button element
+-const resetButton = document.createElement('button');
+-resetButton.style.position = 'absolute';
+-resetButton.style.top = '1000px';
+-resetButton.style.left = '30px';
+-resetButton.style.color = '#ffffff';
+-resetButton.style.fontSize = '16px';
+-resetButton.style.fontFamily = 'Arial, sans-serif';
+-resetButton.style.background = '#333';
+-resetButton.style.padding = '10px 20px';
+-resetButton.style.border = 'none';
+-resetButton.style.borderRadius = '5px';
+-resetButton.style.cursor = 'pointer';
+-resetButton.style.zIndex = '1000';
+-resetButton.innerText = 'Reset day';
+-document.body.appendChild(resetButton);
+-
+-// Reset the elapsed time when the button is clicked
+-resetButton.addEventListener('click', () => {
+-    clock.elapsedTime = 0; // Reset the elapsed time
+-    timerElement.innerText = 'Elapsed Time: 0.00s'; // Update the timer display
+-});
+-
+-earth.rotation.y = 120
++const hud = {
++    elapsed: document.querySelector('[data-hud="elapsed"]'),
++    count: document.querySelector('[data-hud="count"]'),
++    bar: document.querySelector('[data-hud="bar"]'),
++    status: document.querySelector('[data-hud="status"]'),
++    restart: document.querySelector('[data-hud="restart"]'),
++}
++const BAR_WIDTH = 24
++
++function updateHud(t) {
++    const minutes = Math.floor(t)
++    const seconds = Math.floor((t - minutes) * 60)
++    hud.elapsed.textContent = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')} / 60:00`
++    hud.count.textContent = count.toLocaleString('en-US')
++    const filled = Math.round((t / CONFIG.duration) * BAR_WIDTH)
++    hud.bar.textContent = '[' + '#'.repeat(filled) + '.'.repeat(BAR_WIDTH - filled) + ']'
++}
++
+ /**
+- * Animate
++ * Timeline
+  */
+-const clock = new THREE.Clock();
+-
+-const tick = () => {
+-    let elapsedTime = clock.getElapsedTime()
++let startTime = performance.now()
++let running = false
++
++function restart() {
++    startTime = performance.now()
++    nextEvent = 0
++    count = 0
++    active.length = 0
++    hud.status.textContent = ''
++}
++hud.restart.addEventListener('click', restart)
+ 
+-     // Stop the timer at 60 seconds
+-     if (elapsedTime >= 60) {
+-        elapsedTime = 60; 
++/**
++ * Render
++ */
++const tmp = [0, 0, 0]
++
++function drawGlobe(cs, ss, ct, st) {
++    const { cols, rows, cellW, cellH, cx, cy } = view
++    const R = view.radius
++    const rimOuter = 1.05 * 1.05
++
++    ctx.textBaseline = 'top'
++    ctx.font = `${view.fontSize}px ${FONT_STACK}`
++
++    const firstRow = Math.max(0, Math.floor((cy - R * 1.06) / cellH))
++    const lastRow = Math.min(rows - 1, Math.ceil((cy + R * 1.06) / cellH))
++    const firstCol = Math.max(0, Math.floor((cx - R * 1.06) / cellW))
++    const lastCol = Math.min(cols - 1, Math.ceil((cx + R * 1.06) / cellW))
++
++    for (let r = firstRow; r <= lastRow; r++) {
++        let land = ''
++        let ocean = ''
++        let rim = ''
++        const ny = -((r + 0.5) * cellH - cy) / R
++        for (let c = firstCol; c <= lastCol; c++) {
++            const nx = ((c + 0.5) * cellW - cx) / R
++            const d2 = nx * nx + ny * ny
++            if (d2 > 1) {
++                land += ' '
++                ocean += ' '
++                rim += d2 < rimOuter && ((r + c) & 1) === 0 ? '.' : ' '
++                continue
++            }
++            const nz = Math.sqrt(1 - d2)
++
++            // view -> globe (inverse tilt, then inverse spin)
++            const gy = ny * ct + nz * st
++            const z1 = -ny * st + nz * ct
++            const gx = nx * cs - z1 * ss
++            const gz = nx * ss + z1 * cs
++
++            const lat = Math.asin(Math.max(-1, Math.min(1, gy)))
++            const lon = Math.atan2(gx, gz)
++            const idx = texIndex(lat, lon)
++
++            const lum = Math.max(0, nx * light[0] + ny * light[1] + nz * light[2])
++            const shade = 0.3 + 0.7 * lum // 0.3 (shadow) .. 1 (lit)
++
++            if (waterMask[idx]) {
++                const dark = 1 - shade
++                const i = Math.min(OCEAN_RAMP.length - 1, Math.floor(dark * OCEAN_RAMP.length * 1.2))
++                ocean += OCEAN_RAMP[i]
++                land += ' '
++            } else {
++                const dark = 0.7 * (1 - shade) + 0.3 * (1 - terrain[idx])
++                const i = Math.min(LAND_RAMP.length - 1, Math.floor(dark * LAND_RAMP.length * 1.25))
++                land += LAND_RAMP[i]
++                ocean += ' '
++            }
++            rim += ' '
++        }
++        const x = firstCol * cellW
++        const y = r * cellH
++        ctx.fillStyle = COLORS.rim
++        ctx.fillText(rim, x, y)
++        ctx.fillStyle = COLORS.ocean
++        ctx.fillText(ocean, x, y)
++        ctx.fillStyle = COLORS.land
++        ctx.fillText(land, x, y)
+     }
++}
+ 
+-    // Update timer
+-    timerElement.innerText = `Elapsed Time: ${elapsedTime.toFixed(1)} minutes`;
+-
+-    // Calculate Total Deaths (elapsedTime * 137 rounded to the nearest integer)
+-    const totalDeaths = Math.round(elapsedTime * 251.5692);
+-    deathsElement.innerText = `Total Births: ${totalDeaths}`;
+-
+-    deathsElementAfrica.innerText = `Africa: ${Math.round(elapsedTime * 88.579302)}`;
+-
+-    deathsElementAsia.innerText = `Asia: ${Math.round(elapsedTime * 124.433890)}`;
++function drawLetters(t, cs, ss, ct, st) {
++    const R = view.radius
++    const size = Math.round(view.fontSize * 1.35)
++    ctx.font = `bold ${size}px ${FONT_STACK}`
++    ctx.textBaseline = 'middle'
++    ctx.textAlign = 'center'
++    const boxW = view.cellW * 1.35
++    const boxH = size
++
++    for (const a of active) {
++        const age = t - a.born
++        const p = age / CONFIG.letterLife
++        const v = toView(a.x, a.y, a.z, cs, ss, ct, st, tmp)
++        if (v[2] < 0) continue // behind the globe
++
++        const limbFade = Math.min(1, v[2] / 0.25)
++        const fadeIn = Math.min(1, age / 0.15)
++        const fadeOut = p > 0.6 ? 1 - (p - 0.6) / 0.4 : 1
++        const alpha = limbFade * fadeIn * fadeOut
++        if (alpha <= 0.01) continue
++
++        const rise = (1 - Math.pow(1 - p, 2)) * CONFIG.letterRise * view.cellH
++        const sx = view.cx + v[0] * R
++        const sy = view.cy - v[1] * R - rise
++
++        ctx.globalAlpha = alpha
++        // knock out the globe characters behind the letter so it reads cleanly
++        ctx.fillStyle = COLORS.background
++        ctx.fillRect(sx - boxW / 2, sy - boxH / 2, boxW, boxH)
++        ctx.fillStyle = COLORS.death
++        ctx.fillText(a.letter, sx, sy)
++
++        // a small red mark stays at the exact spot while the letter drifts up
++        if (age < CONFIG.letterLife * 0.7) {
++            ctx.globalAlpha = alpha * 0.8
++            ctx.font = `${view.fontSize}px ${FONT_STACK}`
++            ctx.fillText('.', view.cx + v[0] * R, view.cy - v[1] * R)
++            ctx.font = `bold ${size}px ${FONT_STACK}`
++        }
++    }
++    ctx.globalAlpha = 1
++    ctx.textAlign = 'left'
++}
+ 
+-    deathsElementEurope.innerText = `Europe: ${Math.round(elapsedTime * 11.918565)}`;
++let lastFrame = performance.now()
+ 
+-    deathsElementSouthAmerica.innerText = `South America: ${Math.round(elapsedTime * 17.684384)}`;
++function tick(now) {
++    const dt = Math.min(0.1, (now - lastFrame) / 1000)
++    lastFrame = now
+ 
+-    deathsElementNorthAmerica.innerText = `North America: ${Math.round(elapsedTime * 7.631918)}`;
++    if (!dragging) globe.spin += CONFIG.spinSpeed * dt
++    view.radius = Math.min(view.width, view.height) * 0.4 * globe.zoom
+ 
+-    deathsElementOceania.innerText = `Oceania: ${Math.round(elapsedTime * 1.321191)}`;
++    const t = running ? Math.min(CONFIG.duration, (now - startTime) / 1000) : 0
+ 
+-    // Update particles
+-    if (elapsedTime != 60){
+-        updateParticles(elapsedTime);
++    if (running) {
++        while (nextEvent < events.length && events[nextEvent].time <= t) {
++            const e = events[nextEvent++]
++            active.push({ ...e, born: t, letter: LETTERS[(Math.random() * LETTERS.length) | 0] })
++            count++
++        }
++        for (let i = active.length - 1; i >= 0; i--) {
++            if (t - active[i].born > CONFIG.letterLife) active.splice(i, 1)
++        }
++        if (t >= CONFIG.duration && !hud.status.textContent) {
++            hud.status.textContent = `-- one hour: ${count.toLocaleString('en-US')} ${CONFIG.label} --`
++        }
++        updateHud(t)
+     }
+-    
+ 
+-    // Rotate earth
+-    earth.rotation.y += 0.0001;
++    ctx.fillStyle = COLORS.background
++    ctx.fillRect(0, 0, view.width, view.height)
+ 
+-    // Update controls and render
+-    controls.update();
+-    renderer.render(scene, camera);
++    if (waterMask) {
++        const cs = Math.cos(globe.spin), ss = Math.sin(globe.spin)
++        const ct = Math.cos(globe.tilt), st = Math.sin(globe.tilt)
++        drawGlobe(cs, ss, ct, st)
++        drawLetters(t, cs, ss, ct, st)
++    }
+ 
+-    // Call next frame
+-    window.requestAnimationFrame(tick);
+-};
++    requestAnimationFrame(tick)
++}
+ 
++Promise.all([texturesReady, dataReady]).then(() => {
++    document.body.classList.add('ready')
++    running = true
++    restart()
++})
+ 
+-tick();
++requestAnimationFrame(tick)
+diff --git a/src/style.css b/src/style.css
+index 1147f83..4875ee2 100644
+--- a/src/style.css
++++ b/src/style.css
+@@ -1,24 +1,129 @@
+-*
+-{
++* {
+     margin: 0;
+     padding: 0;
++    box-sizing: border-box;
++}
++
++:root {
++    --ink: #151515;
++    --muted: #8795a8;
++    --red: #e0001b;
++    --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", "Courier New", monospace;
+ }
+ 
+ html,
+-body
+-{
++body {
+     overflow: hidden;
++    background: #ffffff;
++    color: var(--ink);
++    font-family: var(--mono);
++}
++
++pre {
++    font-family: var(--mono);
++    font-size: 13px;
++    line-height: 1.25;
+ }
+ 
+-.webgl
+-{
++.ascii {
+     position: fixed;
+-    top: 0;
+-    left: 0;
++    inset: 0;
+     outline: none;
++    cursor: grab;
++    touch-action: none;
++}
++
++.ascii:active {
++    cursor: grabbing;
++}
++
++.title,
++.panel,
++.credits,
++.loading {
++    position: fixed;
++    pointer-events: none;
++    user-select: none;
++}
++
++.title {
++    top: 16px;
++    left: 50%;
++    transform: translateX(-50%);
++}
++
++.panel {
++    top: 24px;
++    left: 24px;
++    padding: 12px 14px;
++    background: rgba(255, 255, 255, 0.85);
++    border: 1px dashed var(--ink);
++}
++
++.panel button {
++    pointer-events: auto;
++    margin-top: 8px;
++    font: inherit;
++    font-size: 13px;
++    color: var(--ink);
++    background: none;
++    border: none;
++    cursor: pointer;
+ }
+ 
+-@font-face {
+-    font-family: 'Augustus';
+-    src: url('./fonts/AUGUSTUS.TTF') format('truetype');
++.panel button:hover {
++    color: var(--red);
++}
++
++.credits {
++    bottom: 14px;
++    left: 50%;
++    transform: translateX(-50%);
++    color: var(--muted);
++    white-space: nowrap;
++}
++
++.credits pre {
++    font-size: 11px;
++}
++
++.loading {
++    inset: 0;
++    display: grid;
++    place-items: center;
++    color: var(--muted);
++}
++
++.ready .loading {
++    display: none;
++}
++
++.red {
++    color: var(--red);
++}
++
++@media (max-width: 760px) {
++    .title {
++        top: auto;
++        bottom: 40px;
++    }
++
++    .title pre {
++        font-size: 10px;
++    }
++
++    .panel {
++        top: 12px;
++        left: 12px;
++        padding: 8px 10px;
++    }
++
++    .panel pre,
++    .panel button {
++        font-size: 11px;
++    }
++
++    .credits {
++        display: none;
++    }
+ }
+-- 
+2.43.0
+
