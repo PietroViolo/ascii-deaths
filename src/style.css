@@ -5,18 +5,18 @@
 }
 
 :root {
-    --ink: #e6e8ec;
-    --muted: #7d8da3;
-    --red: #ff3347;
-    --line: #5c6673;
-    --panel: rgba(0, 0, 0, 0.78);
+    --ink: #151515;
+    --muted: #8795a8;
+    --red: #e0001b;
+    --line: #151515;
+    --panel: rgba(255, 255, 255, 0.88);
     --mono: "Courier New", Courier, monospace;
 }
 
 html,
 body {
     overflow: hidden;
-    background: #000000;
+    background: #ffffff;
     color: var(--ink);
     font-family: var(--mono);
 }

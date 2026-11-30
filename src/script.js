@@ -22,29 +22,30 @@ const CONFIG = {
 const SYMBOL = '☠︎'
 
 /**
- * Look: black space, land in white and grey characters, water as dim pale blue.
- * On black, brighter = denser character, so ramps run from dim to bright.
+ * Look: white background, land in dark dense characters, water as light blue-grey dots.
+ * Ramps run from little ink to a lot of ink.
  */
 const LAND_RAMP = '-=+*#%@'
-const OCEAN_RAMP = '.:~'
-const LAND_GREYS = [96, 128, 160, 192, 222, 248] // grey levels, dim -> bright
-const WATER_RGB = [128, 196, 214] // pale blue at full sun
-const WATER_SHADES = [0.42, 0.56, 0.7, 0.84] // night side -> full sun (kept dim)
+const OCEAN_RAMP = ':..' // night side -> full sun (only used when SHADING is on)
+const LAND_GREYS = [150, 120, 90, 60, 36, 20] // little ink -> a lot of ink
+const WATER_RGB = [159, 176, 196] // light blue-grey
+const WATER_SHADES = [0.78, 0.85, 0.92, 1] // night side -> full sun
 const PALETTE = [
     ...LAND_GREYS.map((v) => `rgb(${v},${v},${v})`),
     ...WATER_SHADES.map((k) => `rgb(${WATER_RGB.map((v) => Math.round(v * k)).join(',')})`),
 ]
 const WATER_COLOR0 = LAND_GREYS.length // palette index of the first water shade
 const COLORS = {
-    background: '#000000',
-    rim: '#24414d',
-    star: ['#3a3f47', '#5d636c', '#8a9099'],
-    death: '#ff3347',
-    deathOutline: 'rgba(0, 0, 0, 0.9)',
-    deathGlow: 'rgba(255, 40, 60, 0.85)',
+    background: '#ffffff',
+    rim: '#c9d0d9',
+    star: ['#d9dde3', '#c3c9d1', '#aab1bb'],
+    death: '#e0001b',
+    deathHalo: 'rgba(255, 255, 255, 0.95)', // keeps each skull readable on dense land
+    deathGlow: 'rgba(224, 0, 27, 0.5)',
 }
 const SHADING = false // true: light from the upper left with a darker night side; false: evenly lit
-const GLOW = 0.3 // strength of the soft glow around the characters (0 to turn off)
+const GLOW = 0 // soft glow around the characters; only useful on a dark background
+const STARS = false // starfield around the globe; only useful on a dark background
 const FONT_STACK = '"Courier New", Courier, monospace'
 
 /**
@@ -480,11 +481,12 @@ function drawGlobe(g, cs, ss, ct, st) {
                 color = WATER_COLOR0 + level
                 code = OCEAN_CODES[sun < 0.25 ? 0 : sun < 0.55 ? 1 : 2]
             } else {
-                // land: sunlight plus a little texture (deserts brighter, forests dimmer)
-                const bright = 0.72 * shade + 0.28 * (terrain[idx] / 255)
-                let ch = Math.floor((bright - 0.2) / 0.8 * nRamp)
+                // land: dense dark ink, a little lighter over deserts (and in the sun, if SHADING)
+                const sunLift = SHADING ? 0.25 * (shade - 0.3) / 0.7 : 0
+                const ink = 0.72 + 0.28 * (1 - terrain[idx] / 255) - sunLift
+                let ch = Math.floor((ink - 0.2) / 0.8 * nRamp)
                 ch = ch < 0 ? 0 : ch >= nRamp ? nRamp - 1 : ch
-                let grey = Math.floor((bright - 0.2) / 0.8 * LAND_GREYS.length)
+                let grey = Math.floor((ink - 0.2) / 0.8 * LAND_GREYS.length)
                 grey = grey < 0 ? 0 : grey >= LAND_GREYS.length ? LAND_GREYS.length - 1 : grey
                 color = grey
                 code = RAMP_CODES[ch]
@@ -588,7 +590,7 @@ function renderGlobeLayer(cs, ss, ct, st) {
     g.setTransform(1, 0, 0, 1, 0, 0)
     g.clearRect(0, 0, layer.canvas.width, layer.canvas.height)
     g.restore()
-    drawStars(g)
+    if (STARS) drawStars(g)
     drawGlobe(g, cs, ss, ct, st)
 
     if (GLOW > 0) {
@@ -607,7 +609,7 @@ function renderGlobeLayer(cs, ss, ct, st) {
 }
 
 /**
- * Skulls: pre-rendered once (bright red glyph, dark halo, soft red glow) and stamped with drawImage,
+ * Skulls: pre-rendered once (red glyph, white halo, soft red glow) and stamped with drawImage,
  * which stays fast with thousands on screen.
  */
 let skull = null
@@ -627,13 +629,13 @@ function buildSkullSprite() {
     cctx.font = `bold ${size}px ${FONT_STACK}`
     cctx.textAlign = 'center'
     cctx.textBaseline = 'middle'
-    // 1. a soft red glow, 2. a thin dark halo so the glyph stays readable on
-    // bright land, 3. the crisp red glyph on top
+    // 1. a soft red glow, 2. a thin white halo so the glyph stays readable on
+    // dense land, 3. the crisp red glyph on top
     cctx.fillStyle = COLORS.death
     cctx.shadowColor = COLORS.deathGlow
     cctx.shadowBlur = 7
     cctx.fillText(SYMBOL, w / 2, h / 2 + 0.5)
-    cctx.shadowColor = COLORS.deathOutline
+    cctx.shadowColor = COLORS.deathHalo
     cctx.shadowBlur = 3
     cctx.fillText(SYMBOL, w / 2, h / 2 + 0.5)
     cctx.shadowBlur = 0
