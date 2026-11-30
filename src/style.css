@@ -50,6 +50,7 @@ pre {
     top: 16px;
     left: 50%;
     transform: translateX(-50%);
+    background: rgba(255, 255, 255, 0.9);
 }
 
 .panel {
@@ -75,12 +76,38 @@ pre {
     color: var(--red);
 }
 
+.zoom {
+    position: fixed;
+    right: 24px;
+    bottom: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.zoom button {
+    min-width: 44px;
+    min-height: 32px;
+    font: 15px var(--mono);
+    color: var(--ink);
+    background: rgba(255, 255, 255, 0.85);
+    border: 1px dashed var(--ink);
+    cursor: pointer;
+}
+
+.zoom button:hover {
+    color: var(--red);
+    border-color: var(--red);
+}
+
 .credits {
     bottom: 14px;
     left: 50%;
     transform: translateX(-50%);
     color: var(--muted);
     white-space: nowrap;
+    background: rgba(255, 255, 255, 0.9);
+    padding: 2px 6px;
 }
 
 .credits pre {
@@ -125,5 +152,11 @@ pre {
 
     .credits {
         display: none;
+    }
+
+    .zoom {
+        top: 12px;
+        right: 12px;
+        bottom: auto;
     }
 }

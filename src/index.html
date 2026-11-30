@@ -3,31 +3,36 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>One hour of deaths</title>
+    <title>One day of deaths</title>
     <link rel="stylesheet" href="./style.css">
 </head>
 <body>
     <canvas class="ascii"></canvas>
 
     <header class="title">
-<pre>+---------------------------------------+
-|  O N E   H O U R   O F   D E A T H S  |
-+---------------------------------------+</pre>
+<pre>+-------------------------------------+
+|  O N E   D A Y   O F   D E A T H S  |
++-------------------------------------+</pre>
     </header>
 
     <aside class="panel">
-<pre>time     <span data-hud="elapsed">00:00 / 60:00</span>
+<pre>time     <span data-hud="elapsed">00:00 / 24:00</span>
 deaths   <span class="red" data-hud="count">0</span>
 <span data-hud="bar">[........................]</span>
 
 <span class="red">&#x2620;&#xFE0E;</span>  one death
-1 s  one real minute
+1 s  24 real minutes
 <span data-hud="status" class="red"></span></pre>
         <button type="button" data-hud="restart">[ restart ]</button>
     </aside>
 
+    <nav class="zoom">
+        <button type="button" data-zoom="in" aria-label="Zoom in">[ + ]</button>
+        <button type="button" data-zoom="out" aria-label="Zoom out">[ - ]</button>
+    </nav>
+
     <footer class="credits">
-<pre>drag to rotate  .  scroll to zoom  .  data: UN WPP 2024 + Kontur population</pre>
+<pre>drag to rotate  .  scroll or pinch to zoom  .  data: UN WPP 2024 + Kontur population + Natural Earth</pre>
     </footer>
 
     <div class="loading"><pre>loading . . .</pre></div>

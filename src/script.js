@@ -5,31 +5,29 @@ import { rasterizeCountries } from './countries.js'
  * Config
  */
 const CONFIG = {
-    dataUrl: './data/deaths.csv',          // swap for './data/births.csv' to show births
+    dataUrl: './data/deaths_day.csv',      // one day of deaths, built by Scripts/deaths_day.py
     countriesUrl: './data/countries-50m.json',
     label: 'deaths',
-    duration: 60,          // seconds on screen; 1 second = 1 real minute, so 60 s = one hour
-    spinSpeed: 0.05,       // globe auto-rotation, radians per second
+    duration: 60,          // seconds on screen for one full day (1 s = 24 real minutes)
+    spinSpeed: 0.03,       // globe auto-rotation at normal zoom, radians per second
     startLongitude: 70,    // longitude facing the viewer at start (degrees east)
     startTilt: 0.35,       // radians; positive shows more of the northern hemisphere
-    skullLife: 2.8,        // seconds a skull stays visible
-    skullRise: 3,          // how many text rows a skull floats upward
-    cellsAcross: 100,      // detail: roughly how many character rows fit in the shorter screen side
+    skullLife: 1.1,        // seconds a skull stays visible
+    skullRise: 1.6,        // how many text rows a skull floats upward
+    cellsAcross: 125,      // detail: roughly how many character rows fit in the shorter screen side
+    maxZoom: 12,
 }
 
 // U+2620 skull and crossbones; U+FE0E asks for the plain text glyph (not a colour emoji) so it can be drawn red
 const SYMBOL = '☠︎'
 
-// Visual hierarchy: coastlines darkest, then borders, then land fill, then ocean.
-const LAND_RAMP = '.:-=+*#'   // land interior, light -> dark
-const OCEAN_RAMP = ' .'       // ocean, lit -> shadow (sparse so land reads clearly)
+const LAND_RAMP = '=*#%@'     // light -> dark
+const OCEAN_RAMP = '..::'     // light -> dark
 const COLORS = {
     background: '#ffffff',
-    coast: '#000000',
-    border: '#5a5a5a',
-    land: '#9a9a9a',
-    ocean: '#b8c4d2',
-    rim: '#d4dae2',
+    land: '#151515',
+    ocean: '#9fb0c4',
+    rim: '#c9d0d9',
     death: '#e0001b',
 }
 const FONT_STACK = 'ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", "Courier New", monospace'
@@ -42,7 +40,7 @@ const ctx = canvas.getContext('2d')
 
 const view = {
     width: 0, height: 0, pixelRatio: 1,
-    fontSize: 10, cellW: 6, cellH: 10, cols: 0, rows: 0,
+    fontSize: 8, cellW: 5, cellH: 8, cols: 0, rows: 0,
     radius: 0, cx: 0, cy: 0,
 }
 
@@ -58,7 +56,7 @@ function resize() {
     ctx.setTransform(view.pixelRatio, 0, 0, view.pixelRatio, 0, 0)
 
     const minSide = Math.min(view.width, view.height)
-    view.fontSize = Math.max(6, Math.min(11, Math.round(minSide / CONFIG.cellsAcross)))
+    view.fontSize = Math.max(6, Math.min(10, Math.round(minSide / CONFIG.cellsAcross)))
     ctx.font = `${view.fontSize}px ${FONT_STACK}`
     view.cellW = ctx.measureText('M').width
     view.cellH = view.fontSize
@@ -66,12 +64,12 @@ function resize() {
     view.rows = Math.ceil(view.height / view.cellH)
     view.cx = view.width / 2
     view.cy = view.height / 2 + view.cellH
+    buildSkullSprite()
 }
 window.addEventListener('resize', resize)
-resize()
 
 /**
- * Globe state + interaction
+ * Globe state + interaction (drag to rotate, wheel / pinch / buttons to zoom)
  */
 function degToRad(deg) { return (deg * Math.PI) / 180 }
 
@@ -81,38 +79,59 @@ const globe = {
     zoom: 1,
 }
 
-let dragging = false
-let lastPointer = null
+function setZoom(z) {
+    globe.zoom = Math.max(0.6, Math.min(CONFIG.maxZoom, z))
+}
+
+const pointers = new Map()
+let pinchStart = null
+
 canvas.addEventListener('pointerdown', (e) => {
-    dragging = true
-    lastPointer = { x: e.clientX, y: e.clientY }
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
     canvas.setPointerCapture(e.pointerId)
+    if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()]
+        pinchStart = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: globe.zoom }
+    }
 })
 canvas.addEventListener('pointermove', (e) => {
-    if (!dragging) return
-    const dx = e.clientX - lastPointer.x
-    const dy = e.clientY - lastPointer.y
-    lastPointer = { x: e.clientX, y: e.clientY }
+    const prev = pointers.get(e.pointerId)
+    if (!prev) return
+    const cur = { x: e.clientX, y: e.clientY }
+    pointers.set(e.pointerId, cur)
+
+    if (pointers.size >= 2 && pinchStart) {
+        const [a, b] = [...pointers.values()]
+        const dist = Math.hypot(a.x - b.x, a.y - b.y)
+        setZoom(pinchStart.zoom * (dist / pinchStart.dist))
+        return
+    }
     const k = 1 / (view.radius || 1)
-    globe.spin += dx * k
-    globe.tilt = Math.max(-1.3, Math.min(1.3, globe.tilt + dy * k))
+    globe.spin += (cur.x - prev.x) * k
+    globe.tilt = Math.max(-1.4, Math.min(1.4, globe.tilt + (cur.y - prev.y) * k))
 })
-const endDrag = () => { dragging = false }
-canvas.addEventListener('pointerup', endDrag)
-canvas.addEventListener('pointercancel', endDrag)
+const endPointer = (e) => {
+    pointers.delete(e.pointerId)
+    if (pointers.size < 2) pinchStart = null
+}
+canvas.addEventListener('pointerup', endPointer)
+canvas.addEventListener('pointercancel', endPointer)
 canvas.addEventListener('wheel', (e) => {
     e.preventDefault()
-    globe.zoom = Math.max(0.5, Math.min(3, globe.zoom * Math.exp(-e.deltaY * 0.001)))
+    setZoom(globe.zoom * Math.exp(-e.deltaY * 0.0015))
 }, { passive: false })
 
+document.querySelector('[data-zoom="in"]').addEventListener('click', () => setZoom(globe.zoom * 1.5))
+document.querySelector('[data-zoom="out"]').addEventListener('click', () => setZoom(globe.zoom / 1.5))
+
 /**
- * Map data
- * - countries-50m.json (Natural Earth via world-atlas): which country, if any, is at each lat/lon
- * - day.jpg: brightness adds terrain detail to land (deserts lighter, forests darker)
+ * Map data, sampled at high resolution so zooming in stays sharp
+ * - countries-50m.json (Natural Earth via world-atlas) -> land / ocean mask
+ * - day.jpg brightness -> terrain detail on land (deserts lighter, forests darker)
  */
-const MAP_W = 2048
-const MAP_H = 1024
-let countryIds = null
+const MAP_W = 4096
+const MAP_H = 2048
+let landMask = null
 let terrain = null
 
 function loadImage(src) {
@@ -128,7 +147,9 @@ const mapReady = Promise.all([
     fetch(CONFIG.countriesUrl).then((r) => r.json()),
     loadImage('./earth/day.jpg'),
 ]).then(([topology, dayImg]) => {
-    countryIds = rasterizeCountries(topology, MAP_W, MAP_H).ids
+    const { ids } = rasterizeCountries(topology, MAP_W, MAP_H)
+    landMask = new Uint8Array(MAP_W * MAP_H)
+    for (let i = 0; i < ids.length; i++) landMask[i] = ids[i] ? 1 : 0
 
     const c = document.createElement('canvas')
     c.width = MAP_W
@@ -136,9 +157,9 @@ const mapReady = Promise.all([
     const cctx = c.getContext('2d', { willReadFrequently: true })
     cctx.drawImage(dayImg, 0, 0, MAP_W, MAP_H)
     const day = cctx.getImageData(0, 0, MAP_W, MAP_H).data
-    terrain = new Float32Array(MAP_W * MAP_H)
+    terrain = new Uint8Array(MAP_W * MAP_H)
     for (let i = 0; i < MAP_W * MAP_H; i++) {
-        terrain[i] = (0.299 * day[i * 4] + 0.587 * day[i * 4 + 1] + 0.114 * day[i * 4 + 2]) / 255
+        terrain[i] = 0.299 * day[i * 4] + 0.587 * day[i * 4 + 1] + 0.114 * day[i * 4 + 2]
     }
 })
 
@@ -161,22 +182,14 @@ function normalize(v) {
     return [v[0] / l, v[1] / l, v[2] / l]
 }
 
-function toView(gx, gy, gz, cs, ss, ct, st, out) {
-    const x1 = gx * cs + gz * ss
-    const z1 = -gx * ss + gz * cs
-    out[0] = x1
-    out[1] = gy * ct - z1 * st
-    out[2] = gy * st + z1 * ct
-    return out
-}
-
 /**
- * Deaths data
+ * Deaths data: stored as flat arrays sorted by time
  */
-const events = []
-const active = []
-let nextEvent = 0
-let count = 0
+let evTime = new Float32Array(0)
+let evX = new Float32Array(0)
+let evY = new Float32Array(0)
+let evZ = new Float32Array(0)
+let evCount = 0
 
 const dataReady = new Promise((resolve) => {
     Papa.parse(CONFIG.dataUrl, {
@@ -185,27 +198,33 @@ const dataReady = new Promise((resolve) => {
         skipEmptyLines: true,
         dynamicTyping: true,
         complete: (results) => {
-            // The R pipeline's final join duplicates some rows (same place, same timestamp);
-            // drop exact duplicates so each event is counted once.
-            const seen = new Set()
+            const list = []
+            const seen = new Set() // older CSVs from the R pipeline contain exact duplicate rows
             for (const row of results.data) {
-                const lon = parseFloat(row.longitude)
-                const lat = parseFloat(row.latitude)
-                const time = parseFloat(row.time)
+                const lon = row.longitude
+                const lat = row.latitude
+                const time = row.time
                 if (!(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 && time >= 0)) continue
                 const key = `${lon}|${lat}|${time}`
                 if (seen.has(key)) continue
                 seen.add(key)
+                list.push([time, lon, lat])
+            }
+            list.sort((a, b) => a[0] - b[0])
+
+            evCount = list.length
+            evTime = new Float32Array(evCount)
+            evX = new Float32Array(evCount)
+            evY = new Float32Array(evCount)
+            evZ = new Float32Array(evCount)
+            list.forEach(([time, lon, lat], i) => {
                 const la = degToRad(lat)
                 const lo = degToRad(lon)
-                events.push({
-                    time,
-                    x: Math.cos(la) * Math.sin(lo),
-                    y: Math.sin(la),
-                    z: Math.cos(la) * Math.cos(lo),
-                })
-            }
-            events.sort((a, b) => a.time - b.time)
+                evTime[i] = time
+                evX[i] = Math.cos(la) * Math.sin(lo)
+                evY[i] = Math.sin(la)
+                evZ[i] = Math.cos(la) * Math.cos(lo)
+            })
             resolve()
         },
     })
@@ -221,53 +240,38 @@ const hud = {
     status: document.querySelector('[data-hud="status"]'),
     restart: document.querySelector('[data-hud="restart"]'),
 }
-const BAR_WIDTH = 24
+const BAR_WIDTH = 24 // one # per hour
 
-function updateHud(t) {
-    const minutes = Math.floor(t)
-    const seconds = Math.floor((t - minutes) * 60)
-    hud.elapsed.textContent = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')} / 60:00`
+function updateHud(t, count) {
+    const dayMinutes = Math.min(1440, Math.floor((t / CONFIG.duration) * 1440))
+    const hh = Math.floor(dayMinutes / 60)
+    const mm = dayMinutes % 60
+    hud.elapsed.textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} / 24:00`
     hud.count.textContent = count.toLocaleString('en-US')
-    const filled = Math.round((t / CONFIG.duration) * BAR_WIDTH)
+    const filled = Math.min(BAR_WIDTH, Math.floor((t / CONFIG.duration) * BAR_WIDTH))
     hud.bar.textContent = '[' + '#'.repeat(filled) + '.'.repeat(BAR_WIDTH - filled) + ']'
 }
 
 /**
- * Timeline
+ * Timeline: deaths [firstVisible, nextEvent) are on screen
  */
 let startTime = performance.now()
 let running = false
+let nextEvent = 0
+let firstVisible = 0
 
 function restart() {
     startTime = performance.now()
     nextEvent = 0
-    count = 0
-    active.length = 0
+    firstVisible = 0
     hud.status.textContent = ''
 }
 hud.restart.addEventListener('click', restart)
 
 /**
- * Globe rendering
- *
- * Pass 1 samples each character cell: which country (or ocean) is under it, plus lighting.
- * Pass 2 picks a character: cells where the country changes become line characters
- * (- | / \) oriented along the coastline or border; everything else gets a shading ramp.
+ * Globe rendering: one character per cell, dark dense characters for land,
+ * light dots for ocean, shaded by a light from the upper left.
  */
-const OUTSIDE = -1
-let cellId = new Int32Array(0)
-let cellDark = new Float32Array(0)
-
-function edgeChar(gx, gy) {
-    // gx, gy: gradient in pixels (y down). The line runs perpendicular to it.
-    let a = (Math.atan2(gy, gx) * 180) / Math.PI + 90
-    a = ((a % 180) + 180) % 180
-    if (a < 22.5 || a >= 157.5) return '-'
-    if (a < 67.5) return '\\'
-    if (a < 112.5) return '|'
-    return '/'
-}
-
 function drawGlobe(cs, ss, ct, st) {
     const { cellW, cellH, cx, cy } = view
     const R = view.radius
@@ -277,26 +281,28 @@ function drawGlobe(cs, ss, ct, st) {
     const c1 = Math.min(view.cols - 1, Math.ceil((cx + R * margin) / cellW))
     const r0 = Math.max(0, Math.floor((cy - R * margin) / cellH))
     const r1 = Math.min(view.rows - 1, Math.ceil((cy + R * margin) / cellH))
-    const w = c1 - c0 + 1
-    const h = r1 - r0 + 1
-    if (w <= 0 || h <= 0) return
-    if (cellId.length < w * h) {
-        cellId = new Int32Array(w * h)
-        cellDark = new Float32Array(w * h)
-    }
+    if (c1 < c0 || r1 < r0) return
 
-    // Pass 1: sample the map under every cell
-    for (let r = 0; r < h; r++) {
-        const ny = -((r + r0 + 0.5) * cellH - cy) / R
-        for (let c = 0; c < w; c++) {
-            const i = r * w + c
-            const nx = ((c + c0 + 0.5) * cellW - cx) / R
+    ctx.textBaseline = 'top'
+    ctx.font = `${view.fontSize}px ${FONT_STACK}`
+    const rimOuter = 1.045 * 1.045
+    const x = c0 * cellW
+
+    for (let r = r0; r <= r1; r++) {
+        let land = ''
+        let ocean = ''
+        let rim = ''
+        const ny = -((r + 0.5) * cellH - cy) / R
+        for (let c = c0; c <= c1; c++) {
+            const nx = ((c + 0.5) * cellW - cx) / R
             const d2 = nx * nx + ny * ny
             if (d2 > 1) {
-                cellId[i] = OUTSIDE
-                cellDark[i] = d2
+                land += ' '
+                ocean += ' '
+                rim += d2 < rimOuter && ((r + c) & 1) === 0 ? '.' : ' '
                 continue
             }
+            rim += ' '
             const nz = Math.sqrt(1 - d2)
 
             // view -> globe (inverse tilt, then inverse spin)
@@ -305,143 +311,99 @@ function drawGlobe(cs, ss, ct, st) {
             const gx = nx * cs - z1 * ss
             const gz = nx * ss + z1 * cs
 
-            const lat = Math.asin(Math.max(-1, Math.min(1, gy)))
+            const lat = Math.asin(gy > 1 ? 1 : gy < -1 ? -1 : gy)
             const lon = Math.atan2(gx, gz)
             const idx = mapIndex(lat, lon)
 
             const lum = Math.max(0, nx * light[0] + ny * light[1] + nz * light[2])
-            const shadow = 1 - (0.35 + 0.65 * lum)
-            const id = countryIds[idx]
-            cellId[i] = id
-            cellDark[i] = id ? 0.6 * shadow + 0.4 * (1 - terrain[idx]) : shadow
-        }
-    }
+            const shade = 0.3 + 0.7 * lum // 0.3 (shadow) .. 1 (lit)
 
-    // Pass 2: choose characters, one string per colour per row
-    ctx.textBaseline = 'top'
-    ctx.font = `${view.fontSize}px ${FONT_STACK}`
-    const rimOuter = 1.045 * 1.045
-    const at = (r, c) => (r < 0 || r >= h || c < 0 || c >= w ? OUTSIDE : cellId[r * w + c])
-
-    for (let r = 0; r < h; r++) {
-        let coast = '', border = '', land = '', ocean = '', rim = ''
-        for (let c = 0; c < w; c++) {
-            const i = r * w + c
-            const id = cellId[i]
-
-            if (id === OUTSIDE) {
-                rim += cellDark[i] < rimOuter && ((r + c) & 1) === 0 ? '.' : ' '
-                coast += ' '; border += ' '; land += ' '; ocean += ' '
-                continue
-            }
-            rim += ' '
-
-            if (id === 0) {
-                const k = Math.min(OCEAN_RAMP.length - 1, Math.floor(cellDark[i] * OCEAN_RAMP.length * 1.6))
-                // checkerboard keeps the ocean light and airy
-                ocean += ((r + c) & 1) === 0 || k > 0 ? OCEAN_RAMP[Math.max(k, 1)] : ' '
-                coast += ' '; border += ' '; land += ' '
-                continue
-            }
-            ocean += ' '
-
-            // Neighbourhood: is each neighbour the same country? (outside the disc counts as same)
-            let touchesOcean = false
-            let touchesLowerId = false
-            const same = (rr, cc) => {
-                const n = at(rr, cc)
-                if (n === OUTSIDE || n === id) return 1
-                if (n === 0) touchesOcean = true
-                else if (n < id) touchesLowerId = true
-                return 0
-            }
-            const tl = same(r - 1, c - 1), t = same(r - 1, c), tr = same(r - 1, c + 1)
-            const l = same(r, c - 1), rr = same(r, c + 1)
-            const bl = same(r + 1, c - 1), b = same(r + 1, c), br = same(r + 1, c + 1)
-
-            const isEdge = touchesOcean || touchesLowerId
-            if (!isEdge) {
-                const k = Math.min(LAND_RAMP.length - 1, Math.floor(cellDark[i] * LAND_RAMP.length * 1.3))
-                land += LAND_RAMP[k]
-                coast += ' '; border += ' '
-                continue
-            }
-
-            // Sobel gradient of "same country" -> points into this country, across the edge
-            const sx = (tr + 2 * rr + br) - (tl + 2 * l + bl)
-            const sy = (bl + 2 * b + br) - (tl + 2 * t + tr)
-            const ch = sx === 0 && sy === 0 ? 'o' : edgeChar(sx / cellW, sy / cellH)
-
-            if (touchesOcean) {
-                coast += ch; border += ' '
+            if (landMask[idx]) {
+                const dark = 0.7 * (1 - shade) + 0.3 * (1 - terrain[idx] / 255)
+                land += LAND_RAMP[Math.min(LAND_RAMP.length - 1, Math.floor(dark * LAND_RAMP.length * 1.25))]
+                ocean += ' '
             } else {
-                border += ch; coast += ' '
+                const dark = 1 - shade
+                ocean += OCEAN_RAMP[Math.min(OCEAN_RAMP.length - 1, Math.floor(dark * OCEAN_RAMP.length * 1.2))]
+                land += ' '
             }
-            land += ' '
         }
-
-        const x = c0 * cellW
-        const y = (r + r0) * cellH
+        const y = r * cellH
         ctx.fillStyle = COLORS.rim
         ctx.fillText(rim, x, y)
         ctx.fillStyle = COLORS.ocean
         ctx.fillText(ocean, x, y)
         ctx.fillStyle = COLORS.land
         ctx.fillText(land, x, y)
-        ctx.fillStyle = COLORS.border
-        ctx.fillText(border, x, y)
-        ctx.fillStyle = COLORS.coast
-        ctx.fillText(coast, x, y)
     }
 }
 
-const tmp = [0, 0, 0]
+/**
+ * Skulls: pre-rendered once (white backing + red glyph) and stamped with drawImage,
+ * which stays fast with thousands on screen.
+ */
+let skull = null
+
+function buildSkullSprite() {
+    const size = Math.round(Math.max(view.width < 600 ? 9 : 11, view.fontSize * 1.7))
+    const pr = view.pixelRatio
+    const c = document.createElement('canvas')
+    const cctx = c.getContext('2d')
+    cctx.font = `${size}px ${FONT_STACK}`
+    const w = Math.ceil(cctx.measureText(SYMBOL).width) + 2
+    const h = size + 2
+    c.width = Math.ceil(w * pr)
+    c.height = Math.ceil(h * pr)
+    cctx.scale(pr, pr)
+    cctx.fillStyle = 'rgba(255, 255, 255, 0.9)'
+    cctx.fillRect(0, 0, w, h)
+    cctx.font = `${size}px ${FONT_STACK}`
+    cctx.textAlign = 'center'
+    cctx.textBaseline = 'middle'
+    cctx.fillStyle = COLORS.death
+    cctx.fillText(SYMBOL, w / 2, h / 2 + 0.5)
+    skull = { canvas: c, w, h }
+}
 
 function drawSkulls(t, cs, ss, ct, st) {
     const R = view.radius
-    const size = Math.round(Math.max(view.width < 600 ? 10 : 14, view.fontSize * 2.1))
-    const dotFont = `bold ${view.fontSize + 2}px ${FONT_STACK}`
-    const skullFont = `${size}px ${FONT_STACK}`
-    ctx.textBaseline = 'middle'
-    ctx.textAlign = 'center'
-    ctx.font = skullFont
-    const boxW = ctx.measureText(SYMBOL).width + 2
-    const boxH = size
+    const { canvas: img, w, h } = skull
+    const rise = CONFIG.skullRise * view.cellH
+    const dot = Math.max(2, view.fontSize * 0.3)
 
-    for (const a of active) {
-        const age = t - a.born
-        const p = age / CONFIG.skullLife
-        const v = toView(a.x, a.y, a.z, cs, ss, ct, st, tmp)
-        if (v[2] < 0) continue // behind the globe
+    // origin dots first, so skulls drawn afterwards sit on top
+    for (let pass = 0; pass < 2; pass++) {
+        if (pass === 0) ctx.fillStyle = COLORS.death
+        for (let i = firstVisible; i < nextEvent; i++) {
+            const gx = evX[i], gy = evY[i], gz = evZ[i]
+            const x1 = gx * cs + gz * ss
+            const z1 = -gx * ss + gz * cs
+            const vy = gy * ct - z1 * st
+            const vz = gy * st + z1 * ct
+            if (vz < 0) continue // behind the globe
 
-        const limbFade = Math.min(1, v[2] / 0.25)
-        const fadeIn = Math.min(1, age / 0.15)
-        const fadeOut = p > 0.6 ? 1 - (p - 0.6) / 0.4 : 1
-        const alpha = limbFade * fadeIn * fadeOut
-        if (alpha <= 0.01) continue
+            const px = view.cx + x1 * R
+            const py = view.cy - vy * R
+            if (px < -w || px > view.width + w || py < -h || py > view.height + rise + h) continue
 
-        const px = view.cx + v[0] * R
-        const py = view.cy - v[1] * R
-        const rise = (1 - Math.pow(1 - p, 2)) * CONFIG.skullRise * view.cellH
-
-        // a red mark stays at the exact spot while the skull drifts up
-        if (age < CONFIG.skullLife * 0.75) {
+            const age = t - evTime[i]
+            const p = age / CONFIG.skullLife
+            const limbFade = Math.min(1, vz / 0.2)
+            const fadeIn = Math.min(1, age / 0.12)
+            const fadeOut = p > 0.55 ? 1 - (p - 0.55) / 0.45 : 1
+            const alpha = limbFade * fadeIn * fadeOut
+            if (alpha <= 0.02) continue
             ctx.globalAlpha = alpha
-            ctx.font = dotFont
-            ctx.fillStyle = COLORS.death
-            ctx.fillText('*', px, py)
-            ctx.font = skullFont
-        }
 
-        // knock out the globe characters behind the skull so it reads cleanly
-        ctx.globalAlpha = alpha
-        ctx.fillStyle = COLORS.background
-        ctx.fillRect(px - boxW / 2, py - rise - boxH / 2, boxW, boxH)
-        ctx.fillStyle = COLORS.death
-        ctx.fillText(SYMBOL, px, py - rise)
+            if (pass === 0) {
+                ctx.fillRect(px - dot / 2, py - dot / 2, dot, dot)
+            } else {
+                const lift = (1 - (1 - p) * (1 - p)) * rise
+                ctx.drawImage(img, px - w / 2, py - lift - h / 2, w, h)
+            }
+        }
     }
     ctx.globalAlpha = 1
-    ctx.textAlign = 'left'
 }
 
 /**
@@ -453,37 +415,35 @@ function tick(now) {
     const dt = Math.min(0.1, (now - lastFrame) / 1000)
     lastFrame = now
 
-    if (!dragging) globe.spin += CONFIG.spinSpeed * dt
+    // spin slower when zoomed in so the view doesn't race past
+    if (pointers.size === 0) globe.spin += (CONFIG.spinSpeed / globe.zoom) * dt
     view.radius = Math.min(view.width, view.height) * (view.width < 600 ? 0.46 : 0.4) * globe.zoom
 
-    const t = running ? Math.min(CONFIG.duration, (now - startTime) / 1000) : 0
+    const t = running ? Math.max(0, Math.min(CONFIG.duration, (now - startTime) / 1000)) : 0
 
     if (running) {
-        while (nextEvent < events.length && events[nextEvent].time <= t) {
-            active.push({ ...events[nextEvent++], born: t })
-            count++
-        }
-        for (let i = active.length - 1; i >= 0; i--) {
-            if (t - active[i].born > CONFIG.skullLife) active.splice(i, 1)
-        }
+        while (nextEvent < evCount && evTime[nextEvent] <= t) nextEvent++
+        while (firstVisible < nextEvent && t - evTime[firstVisible] > CONFIG.skullLife) firstVisible++
         if (t >= CONFIG.duration && !hud.status.textContent) {
-            hud.status.textContent = `-- one hour: ${count.toLocaleString('en-US')} ${CONFIG.label} --`
+            hud.status.textContent = `-- one day: ${nextEvent.toLocaleString('en-US')} ${CONFIG.label} --`
         }
-        updateHud(t)
+        updateHud(t, nextEvent)
     }
 
     ctx.fillStyle = COLORS.background
     ctx.fillRect(0, 0, view.width, view.height)
 
-    if (countryIds) {
+    if (landMask) {
         const cs = Math.cos(globe.spin), ss = Math.sin(globe.spin)
         const ct = Math.cos(globe.tilt), st = Math.sin(globe.tilt)
         drawGlobe(cs, ss, ct, st)
-        drawSkulls(t, cs, ss, ct, st)
+        if (running) drawSkulls(t, cs, ss, ct, st)
     }
 
     requestAnimationFrame(tick)
 }
+
+resize()
 
 Promise.all([mapReady, dataReady]).then(() => {
     document.body.classList.add('ready')
