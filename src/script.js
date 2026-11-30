@@ -41,6 +41,7 @@ const COLORS = {
     star: ['#3a3f47', '#5d636c', '#8a9099'],
     death: '#ff3347',
     deathOutline: 'rgba(0, 0, 0, 0.9)',
+    deathGlow: 'rgba(255, 40, 60, 0.85)',
 }
 const SHADING = false // true: light from the upper left with a darker night side; false: evenly lit
 const GLOW = 0.3 // strength of the soft glow around the characters (0 to turn off)
@@ -606,7 +607,7 @@ function renderGlobeLayer(cs, ss, ct, st) {
 }
 
 /**
- * Skulls: pre-rendered once (bright red glyph with a soft dark halo) and stamped with drawImage,
+ * Skulls: pre-rendered once (bright red glyph, dark halo, soft red glow) and stamped with drawImage,
  * which stays fast with thousands on screen.
  */
 let skull = null
@@ -617,20 +618,23 @@ function buildSkullSprite() {
     const c = document.createElement('canvas')
     const cctx = c.getContext('2d')
     cctx.font = `bold ${size}px ${FONT_STACK}`
-    const w = Math.ceil(cctx.measureText(SYMBOL).width) + 4
-    const h = size + 4
+    const pad = 8 // room for the glow
+    const w = Math.ceil(cctx.measureText(SYMBOL).width) + 2 * pad
+    const h = size + 2 * pad
     c.width = Math.ceil(w * pr)
     c.height = Math.ceil(h * pr)
     cctx.scale(pr, pr)
     cctx.font = `bold ${size}px ${FONT_STACK}`
     cctx.textAlign = 'center'
     cctx.textBaseline = 'middle'
-    // a dark halo behind the glyph keeps it readable on bright ground:
-    // two shadowed passes build up the halo, then a crisp red glyph on top
+    // 1. a soft red glow, 2. a thin dark halo so the glyph stays readable on
+    // bright land, 3. the crisp red glyph on top
     cctx.fillStyle = COLORS.death
-    cctx.shadowColor = COLORS.deathOutline
-    cctx.shadowBlur = 4
+    cctx.shadowColor = COLORS.deathGlow
+    cctx.shadowBlur = 7
     cctx.fillText(SYMBOL, w / 2, h / 2 + 0.5)
+    cctx.shadowColor = COLORS.deathOutline
+    cctx.shadowBlur = 3
     cctx.fillText(SYMBOL, w / 2, h / 2 + 0.5)
     cctx.shadowBlur = 0
     cctx.shadowColor = 'transparent'
