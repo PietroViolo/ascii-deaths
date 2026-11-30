@@ -17,6 +17,7 @@
     "lil-gui": "^0.19.2",
     "papaparse": "^5.5.1",
     "three": "^0.166.1",
+    "topojson-client": "^3.1.0",
     "vercel": "^39.3.0"
   }
 }
