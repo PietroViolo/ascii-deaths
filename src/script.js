@@ -14,7 +14,8 @@ const CONFIG = {
     startTilt: 0.35,       // radians; positive shows more of the northern hemisphere
     skullLife: 1.1,        // seconds a skull stays visible
     skullRise: 1.6,        // how many text rows a skull floats upward
-    skullMaxScale: 5,      // skulls grow with the zoom (same size relative to the map), up to this many times
+    skullGrowth: 0.6,      // how much skulls grow with the zoom: 0 = fixed size, 1 = same size relative to the map
+    skullMaxScale: 3,      // ...but never more than this many times their normal size
     cellsAcross: 125,      // detail: roughly how many character rows fit in the shorter screen side
     maxZoom: 12,
 }
@@ -615,7 +616,7 @@ function renderGlobeLayer(cs, ss, ct, st) {
 let skull = null
 
 function skullScale() {
-    return Math.min(CONFIG.skullMaxScale, globe.zoom)
+    return Math.min(CONFIG.skullMaxScale, Math.pow(globe.zoom, CONFIG.skullGrowth))
 }
 
 function buildSkullSprite(scale = skullScale()) {
