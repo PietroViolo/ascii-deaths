@@ -3,11 +3,35 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Earth</title>
+    <title>One hour of deaths</title>
     <link rel="stylesheet" href="./style.css">
 </head>
 <body>
-    <canvas class="webgl"></canvas>
+    <canvas class="ascii"></canvas>
+
+    <header class="title">
+<pre>+---------------------------------------+
+|  O N E   H O U R   O F   D E A T H S  |
++---------------------------------------+</pre>
+    </header>
+
+    <aside class="panel">
+<pre>time     <span data-hud="elapsed">00:00 / 60:00</span>
+deaths   <span class="red" data-hud="count">0</span>
+<span data-hud="bar">[........................]</span>
+
+<span class="red"><b>A</b></span>  one death
+1 s  one real minute
+<span data-hud="status" class="red"></span></pre>
+        <button type="button" data-hud="restart">[ restart ]</button>
+    </aside>
+
+    <footer class="credits">
+<pre>drag to rotate  .  scroll to zoom  .  data: UN WPP 2024 + Kontur population</pre>
+    </footer>
+
+    <div class="loading"><pre>loading . . .</pre></div>
+
     <script type="module" src="./script.js"></script>
 </body>
 </html>
